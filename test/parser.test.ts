@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTitle, cleanXmlString, cleanMagnet } from "../src/utils/parser";
+import { parseTitle, cleanXmlString, cleanMagnet, base32ToHex } from "../src/utils/parser";
 
 describe("Title Parser Utility", () => {
   it("should clean CDATA and HTML entities properly", () => {
@@ -7,10 +7,19 @@ describe("Title Parser Utility", () => {
     expect(cleanXmlString(raw)).toBe("【喵萌奶茶屋】&【千夏字幕组】<测试>");
   });
 
-  it("should clean magnet links and extract clean BTIH hashes", () => {
+  it("should convert 32-character Base32 hashes to 40-character Hex hashes", () => {
     const rawMagnet =
-      "magnet:?xt=urn:btih:L6M4LFB66HBK3P7UBWQEFVHZ77ZUIWFM&amp;dn=&amp;tr=http%3A%2F%2F104.143.10.186%3A8000%2Fannounce&amp;tr=udp%3A%2F%2F104.143.10.186%3A8000%2Fannounce";
-    expect(cleanMagnet(rawMagnet)).toBe("magnet:?xt=urn:btih:L6M4LFB66HBK3P7UBWQEFVHZ77ZUIWFM");
+      "magnet:?xt=urn:btih:Z5LDLXPGC6LORL55VT5SHY2GWL2IRXKD&amp;dn=&amp;tr=http%3A%2F%2F104.143.10.186%3A8000%2Fannounce";
+    const cleaned = cleanMagnet(rawMagnet);
+
+    // Z5LDLXPGC6LORL55VT5SHY2GWL2IRXKD is Base32 -> cf5635dde61796e8afbdacfb23e346b2f488dd43 (40 Hex chars)
+    expect(cleaned).toBe("magnet:?xt=urn:btih:cf5635dde61796e8afbdacfb23e346b2f488dd43");
+    expect(cleaned.length).toBe("magnet:?xt=urn:btih:".length + 40);
+  });
+
+  it("should preserve standard 40-character Hex hashes", () => {
+    const rawMagnet = "magnet:?xt=urn:btih:cf5635dde61796e8afbdacfb23e346b2f488dd43";
+    expect(cleanMagnet(rawMagnet)).toBe("magnet:?xt=urn:btih:cf5635dde61796e8afbdacfb23e346b2f488dd43");
   });
 
   it("should extract subtitle group and 1080p quality from standard bracket format", () => {

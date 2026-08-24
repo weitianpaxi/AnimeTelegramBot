@@ -17,18 +17,46 @@ export function cleanXmlString(str: string): string {
 }
 
 /**
+ * Converts a Base32 encoded string (32 chars) to a 40-character Hex SHA1 string.
+ */
+export function base32ToHex(base32: string): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  let hex = "";
+
+  const clean = base32.toUpperCase();
+  for (let i = 0; i < clean.length; i++) {
+    const val = alphabet.indexOf(clean.charAt(i));
+    if (val === -1) continue;
+    value = (value << 5) | val;
+    bits += 5;
+    if (bits >= 8) {
+      const byte = (value >>> (bits - 8)) & 0xff;
+      hex += byte.toString(16).padStart(2, "0");
+      bits -= 8;
+    }
+  }
+  return hex.toLowerCase();
+}
+
+/**
  * Cleans and normalizes magnet and resource URLs.
- * Eliminates invalid HTML entities (&amp;) and extracts clean BTIH hash.
+ * Converts 32-character Base32 hashes to standard 40-character Hex SHA1 hashes (required by 115 offline API).
  */
 export function cleanMagnet(raw: string): string {
   if (!raw) return "";
   const unescaped = cleanXmlString(raw).trim();
 
-  // If it's a magnet link, extract the clean BTIH hash to prevent URL encoding / tracker errors
   if (unescaped.toLowerCase().startsWith("magnet:")) {
     const btihMatch = unescaped.match(/xt=urn:btih:([^&?#\s]+)/i);
     if (btihMatch && btihMatch[1]) {
-      return `magnet:?xt=urn:btih:${btihMatch[1]}`;
+      let hash = btihMatch[1].trim();
+      // If hash is 32-character Base32, convert to 40-character Hex
+      if (hash.length === 32 && /^[a-z2-7]+$/i.test(hash)) {
+        hash = base32ToHex(hash);
+      }
+      return `magnet:?xt=urn:btih:${hash.toLowerCase()}`;
     }
   }
 

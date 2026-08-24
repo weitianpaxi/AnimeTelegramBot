@@ -146,12 +146,13 @@ export class U115Client {
       const listRes = await fetch(`${API_ENDPOINTS.U115_FILES}?${listParams.toString()}`, {
         headers: this.headers,
       });
-      const listData = (await listRes.json()) as U115FileListResponse;
+      const listData = (await listRes.json()) as any;
 
-      const existing = (listData.data || []).find((item) => item.n === name);
-      if (existing && existing.cid !== undefined) {
-        console.log(`[115 mkdir] Found existing folder "${name}" (CID: ${existing.cid}) in parent ${pid}`);
-        return String(existing.cid);
+      const existing = (listData.data || []).find((item: any) => item.n === name);
+      const existingCid = existing ? (existing.cid ?? existing.fid ?? existing.file_id ?? existing.id) : undefined;
+      if (existingCid !== undefined) {
+        console.log(`[115 mkdir] Found existing folder "${name}" (CID: ${existingCid}) in parent ${pid}`);
+        return String(existingCid);
       }
 
       const body = new URLSearchParams({
@@ -168,10 +169,17 @@ export class U115Client {
         body: body.toString(),
       });
 
-      const addData = (await addRes.json()) as U115AddDirResponse;
-      if (addData.state && addData.cid !== undefined) {
-        console.log(`[115 mkdir] Created new folder "${name}" (CID: ${addData.cid}) in parent ${pid}`);
-        return String(addData.cid);
+      const addData: any = await addRes.json();
+      const createdCid =
+        addData.cid ??
+        addData.file_id ??
+        addData.category_id ??
+        (addData.data && (addData.data.cid ?? addData.data.file_id ?? addData.data.category_id)) ??
+        addData.id;
+
+      if (addData.state && createdCid !== undefined) {
+        console.log(`[115 mkdir] Created new folder "${name}" (CID: ${createdCid}) in parent ${pid}`);
+        return String(createdCid);
       }
 
       console.warn(`[115 mkdir] Failed to create folder "${name}", fallback to parent ${pid}:`, addData);
