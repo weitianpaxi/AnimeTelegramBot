@@ -59,16 +59,17 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
 async function sendHelpMessage(tg: TelegramService, chatId: number | string): Promise<void> {
   const helpText =
-    `🎬 *115 动漫自动归档下载机器人*\\n\\n` +
-    `📖 *支持的指令：*\\n` +
-    `• \`/login\` - 获取 115 登录二维码并扫码登录\\n` +
-    `• \`/status\` - 检查当前 115 登录凭证与账号状态\\n` +
-    `• \`/dl <作品名> [字幕组]\` - 搜索动漫并直接推送到 115 网盘对应目录\\n` +
-    `• 直接发送 \`<作品名> [字幕组]\` 也可直接触发下载\\n\\n` +
-    `💡 *示例：*\\n` +
-    `\`/dl 葬送的芙莉莲 喵萌奶茶屋\`\\n` +
-    `\`/dl 败犬女主太多了\`\\n\\n` +
-    `✨ 资源下载后将自动归档至 \`/[作品名]/Season 1/\`，电视端挂载刷新即可直接观看！`;
+    `🎬 *115 动漫自动归档下载机器人*\n\n` +
+    `📖 *支持的指令：*\n` +
+    `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
+    `• \`/status\` — 检查当前 115 登录凭证与账号状态\n` +
+    `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
+    `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
+    `💡 *使用示例：*\n` +
+    `• \`/dl 葬送的芙莉莲 喵萌奶茶屋\`\n` +
+    `• \`败犬女主太多了\`\n\n` +
+    `✨ *特性说明：*\n` +
+    `资源下载后将自动归档至 \`/[作品名]/Season 1/\`，电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`;
 
   await tg.sendMessage(chatId, helpText);
 }
