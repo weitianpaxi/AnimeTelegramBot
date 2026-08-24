@@ -8,10 +8,12 @@ dist/
 build/
 .wrangler/
 
-# Environment / Secrets
+# Environment / Secrets / Local Config
 .env
 .env.*
 !.env.example
+wrangler.toml
+!wrangler.example.toml
 
 # Logs
 npm-debug.log*

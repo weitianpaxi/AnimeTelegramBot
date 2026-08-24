@@ -72,10 +72,13 @@ npm install
 npx wrangler login
 
 # 3. 创建 Cloudflare KV 命名空间
-npx wrangler kv:namespace create CONFIG_KV
+npx wrangler kv namespace create CONFIG_KV
+
+# 4. 复制配置文件模板
+cp wrangler.example.toml wrangler.toml
 ```
 
-执行后将输出形如：
+执行第 3 步后将输出形如：
 ```toml
 kv_namespaces = [
   { binding = "CONFIG_KV", id = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }
@@ -86,7 +89,7 @@ kv_namespaces = [
 
 ### 3. 配置环境变量与密钥
 
-编辑 `wrangler.toml` 设置你的 Telegram 管理员 ID：
+编辑本地 `wrangler.toml`（该文件已加入 `.gitignore`，不会被提交）：
 ```toml
 [vars]
 TG_ADMIN_ID = "123456789" # 替换为你的 Telegram User ID
