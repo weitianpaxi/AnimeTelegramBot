@@ -7,8 +7,8 @@ export const API_ENDPOINTS = {
 
   // 115 Drive APIs
   U115_NAV: "https://my.115.com/?ct=ajax&ac=nav",
-  U115_FILES: "https://115.com/files",
-  U115_FILES_ADD: "https://115.com/files/add",
+  U115_FILES: "https://webapi.115.com/files",
+  U115_FILES_ADD: "https://webapi.115.com/files/add",
   U115_OFFLINE_ADD: "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
 
   // DMHY RSS API

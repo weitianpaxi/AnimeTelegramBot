@@ -215,10 +215,13 @@ export class U115Client {
       console.log(`[115 Offline Push] Sending ${magnets.length} magnets to CID: ${targetCid}`);
       console.log(`[115 Offline Push] First Magnet Sample: ${magnets[0]}`);
 
-      const body = new URLSearchParams({
-        url: magnets.join("\n"),
-        wp_path_id: targetCid,
+      const body = new URLSearchParams();
+      magnets.forEach((m, idx) => {
+        body.append(`url[${idx}]`, m);
       });
+      if (targetCid && targetCid !== "0") {
+        body.append("wp_path_id", targetCid);
+      }
 
       const res = await fetch(API_ENDPOINTS.U115_OFFLINE_ADD, {
         method: "POST",
