@@ -38,7 +38,7 @@ export class U115Client {
       }
       return null;
     } catch (err) {
-      console.error("Error requesting 115 QR token:", err);
+      console.error("[115 QR Token] Error requesting 115 QR token:", err);
       return null;
     }
   }
@@ -74,7 +74,7 @@ export class U115Client {
       }
       return { status: -1, msg: data?.message || "Unknown error" };
     } catch (err) {
-      console.error("Error checking QR status:", err);
+      console.error("[115 QR Status] Error checking QR status:", err);
       return { status: -1, msg: String(err) };
     }
   }
@@ -110,7 +110,7 @@ export class U115Client {
       }
       return null;
     } catch (err) {
-      console.error("Error logging in with QR:", err);
+      console.error("[115 QR Login] Error logging in with QR:", err);
       return null;
     }
   }
@@ -126,7 +126,7 @@ export class U115Client {
       const data = (await res.json()) as U115NavResponse;
       return data.state && data.data ? data.data : null;
     } catch (err) {
-      console.error("Error fetching 115 user info:", err);
+      console.error("[115 User Info] Error fetching 115 user info:", err);
       return null;
     }
   }
@@ -150,6 +150,7 @@ export class U115Client {
 
       const existing = (listData.data || []).find((item) => item.n === name);
       if (existing && existing.cid !== undefined) {
+        console.log(`[115 mkdir] Found existing folder "${name}" (CID: ${existing.cid}) in parent ${pid}`);
         return String(existing.cid);
       }
 
@@ -169,12 +170,14 @@ export class U115Client {
 
       const addData = (await addRes.json()) as U115AddDirResponse;
       if (addData.state && addData.cid !== undefined) {
+        console.log(`[115 mkdir] Created new folder "${name}" (CID: ${addData.cid}) in parent ${pid}`);
         return String(addData.cid);
       }
 
+      console.warn(`[115 mkdir] Failed to create folder "${name}", fallback to parent ${pid}:`, addData);
       return pid;
     } catch (err) {
-      console.error(`Error in mkdir (${name} in ${pid}):`, err);
+      console.error(`[115 mkdir] Error in mkdir (${name} in ${pid}):`, err);
       return pid;
     }
   }
@@ -189,6 +192,7 @@ export class U115Client {
   ): Promise<string> {
     const animeCid = await this.mkdir(rootCid, animeName);
     const seasonCid = await this.mkdir(animeCid, `Season ${season}`);
+    console.log(`[115 Dir] Target folder for "${animeName} S${season}" is CID: ${seasonCid}`);
     return seasonCid;
   }
 
@@ -200,6 +204,9 @@ export class U115Client {
     targetCid: string
   ): Promise<U115OfflineTaskResponse> {
     try {
+      console.log(`[115 Offline Push] Sending ${magnets.length} magnets to CID: ${targetCid}`);
+      console.log(`[115 Offline Push] First Magnet Sample: ${magnets[0]}`);
+
       const body = new URLSearchParams({
         url: magnets.join("\n"),
         wp_path_id: targetCid,
@@ -214,10 +221,22 @@ export class U115Client {
         body: body.toString(),
       });
 
-      const data = (await res.json()) as U115OfflineTaskResponse;
+      const text = await res.text();
+      console.log(`[115 Offline Response Raw]: ${text}`);
+
+      let data: U115OfflineTaskResponse;
+      try {
+        data = JSON.parse(text) as U115OfflineTaskResponse;
+      } catch {
+        return {
+          state: false,
+          error_msg: `115 API 返回了非 JSON 数据: ${text.slice(0, 100)}`,
+        };
+      }
+
       return data;
     } catch (err) {
-      console.error("Error adding offline tasks:", err);
+      console.error("[115 Offline Push] Exception:", err);
       return {
         state: false,
         error_msg: String(err),

@@ -7,13 +7,32 @@ export function cleanXmlString(str: string): string {
   if (!str) return "";
   return str
     .replace(/<!\[CDATA\[(.*?)\]\]>/gi, "$1")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&apos;/gi, "'")
     .trim();
+}
+
+/**
+ * Cleans and normalizes magnet and resource URLs.
+ * Eliminates invalid HTML entities (&amp;) and extracts clean BTIH hash.
+ */
+export function cleanMagnet(raw: string): string {
+  if (!raw) return "";
+  const unescaped = cleanXmlString(raw).trim();
+
+  // If it's a magnet link, extract the clean BTIH hash to prevent URL encoding / tracker errors
+  if (unescaped.toLowerCase().startsWith("magnet:")) {
+    const btihMatch = unescaped.match(/xt=urn:btih:([^&?#\s]+)/i);
+    if (btihMatch && btihMatch[1]) {
+      return `magnet:?xt=urn:btih:${btihMatch[1]}`;
+    }
+  }
+
+  return unescaped;
 }
 
 /**
@@ -46,7 +65,9 @@ export function parseTitle(rawTitle: string): ParsedTitleInfo {
   const episodes: number[] = [];
 
   // 1. Check for batch episode patterns (e.g. 01-12, 01~24, 01～24, 01-24v2, [01-28全集])
-  const batchMatch = title.match(/[\[\s(（]?(\d{1,3})\s*[-~～]\s*(\d{1,3})(?:v\d)?(?:\s*(?:话|話|集|全集|合集|END|Fin))?[\]\s)）]?/);
+  const batchMatch = title.match(
+    /[\[\s(（]?(\d{1,3})\s*[-~～]\s*(\d{1,3})(?:v\d)?(?:\s*(?:话|話|集|全集|合集|END|Fin))?[\]\s)）]?/
+  );
   if (batchMatch) {
     const start = parseInt(batchMatch[1], 10);
     const end = parseInt(batchMatch[2], 10);

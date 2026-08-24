@@ -1,6 +1,6 @@
 import { API_ENDPOINTS, DEFAULT_USER_AGENT } from "../config/constants";
 import { AnimeRelease } from "../types";
-import { parseTitle } from "../utils/parser";
+import { parseTitle, cleanXmlString, cleanMagnet } from "../utils/parser";
 
 /**
  * Searches DMHY via RSS XML and parses/deduplicates anime releases.
@@ -12,6 +12,8 @@ export async function searchDMHY(
   const query = `${animeName} ${subgroup}`.trim();
   const rssUrl = `${API_ENDPOINTS.DMHY_RSS}?keyword=${encodeURIComponent(query)}`;
 
+  console.log(`[DMHY Search] Requesting RSS URL: ${rssUrl}`);
+
   try {
     const res = await fetch(rssUrl, {
       headers: {
@@ -21,14 +23,16 @@ export async function searchDMHY(
     });
 
     if (!res.ok) {
-      console.error(`DMHY RSS returned HTTP ${res.status}: ${res.statusText}`);
+      console.error(`[DMHY Search] RSS HTTP error ${res.status}: ${res.statusText}`);
       return [];
     }
 
     const text = await res.text();
-    return parseDmhyRssXml(text, subgroup);
+    const parsed = parseDmhyRssXml(text, subgroup);
+    console.log(`[DMHY Search] Query: "${query}", Parsed results count: ${parsed.length}`);
+    return parsed;
   } catch (err) {
-    console.error("Error searching DMHY:", err);
+    console.error("[DMHY Search] Error querying DMHY:", err);
     return [];
   }
 }
@@ -53,8 +57,11 @@ export function parseDmhyRssXml(
       block.match(/<enclosure[^>]+url="([^"]+)"/i) ||
       block.match(/href="(magnet:\?xt=[^"]+)"/i);
 
-    const title = titleMatch ? (titleMatch[1] || "").trim() : "";
-    const magnet = magnetMatch ? (magnetMatch[1] || "").trim() : "";
+    const rawTitle = titleMatch ? titleMatch[1] : "";
+    const rawMagnet = magnetMatch ? magnetMatch[1] : "";
+
+    const title = cleanXmlString(rawTitle);
+    const magnet = cleanMagnet(rawMagnet);
 
     if (magnet && title) {
       const parsed = parseTitle(title);
@@ -85,6 +92,7 @@ export function parseDmhyRssXml(
   if (batches.length > 0) {
     // Pick the batch package with the most episodes
     batches.sort((a, b) => b.episodes.length - a.episodes.length);
+    console.log(`[DMHY Parse] Prioritizing batch release: "${batches[0].rawTitle}" (${batches[0].episodes.length} eps)`);
     return [batches[0]];
   }
 
@@ -105,7 +113,9 @@ export function parseDmhyRssXml(
 
   if (epMap.size > 0) {
     const sortedEps = Array.from(epMap.keys()).sort((a, b) => a - b);
-    return sortedEps.map((ep) => epMap.get(ep)!);
+    const deduplicated = sortedEps.map((ep) => epMap.get(ep)!);
+    console.log(`[DMHY Parse] Found single episodes: ${sortedEps.join(", ")}`);
+    return deduplicated;
   }
 
   // If no numbered episodes found, return filtered items (deduped by magnet)
@@ -118,5 +128,6 @@ export function parseDmhyRssXml(
     }
   }
 
+  console.log(`[DMHY Parse] Returning ${result.length} unnumbered releases`);
   return result;
 }

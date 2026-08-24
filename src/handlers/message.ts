@@ -180,6 +180,20 @@ async function handleDownloadCommand(
   if (pushRes.state) {
     const isBatch = results.some((r) => r.isBatch);
     const summaryType = isBatch ? "合集打包" : "单集列表";
+    
+    // Check individual task results if available
+    let detailedResultText = "";
+    if (Array.isArray(pushRes.result)) {
+      const successCount = pushRes.result.filter((r: any) => r.state).length;
+      const failCount = pushRes.result.length - successCount;
+      if (failCount > 0) {
+        detailedResultText = `\n⚠️ *注意*：成功 ${successCount} 个，失败 ${failCount} 个`;
+      }
+    }
+
+    // Display sample episodes/title
+    const sampleTitle = results[0].rawTitle;
+    const shortTitle = sampleTitle.length > 50 ? sampleTitle.slice(0, 48) + "..." : sampleTitle;
 
     await tg.sendMessage(
       chatId,
@@ -187,13 +201,20 @@ async function handleDownloadCommand(
         `🎬 *作品*：《${name}》\n` +
         `📁 *保存目录*：\`/${name}/Season 1/\`\n` +
         `📥 *资源模式*：${summaryType}\n` +
-        `🔢 *推送数量*：${magnets.length} 个任务\n\n` +
+        `🔢 *推送数量*：${magnets.length} 个任务${detailedResultText}\n` +
+        `📌 *示例发布*：\`${shortTitle}\`\n\n` +
         `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`
     );
   } else {
+    const errorDetail = pushRes.error_msg || JSON.stringify(pushRes);
+    const sampleMagnet = magnets[0] || "无";
     await tg.sendMessage(
       chatId,
-      `❌ 推送离线任务失败：${pushRes.error_msg || JSON.stringify(pushRes)}`
+      `❌ *推送离线任务失败*\n\n` +
+        `⚠️ *错误原因*：${errorDetail}\n` +
+        `📁 *目标目录 CID*：\`${targetCid}\`\n` +
+        `🔗 *示例磁链*：\`${sampleMagnet}\`\n\n` +
+        `💡 提示：如果提示链接错误，请检查 115 账号空间是否充足或 Cookie 是否已过期。`
     );
   }
 }

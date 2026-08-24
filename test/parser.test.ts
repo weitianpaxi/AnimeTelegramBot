@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { parseTitle, cleanXmlString } from "../src/utils/parser";
+import { parseTitle, cleanXmlString, cleanMagnet } from "../src/utils/parser";
 
 describe("Title Parser Utility", () => {
   it("should clean CDATA and HTML entities properly", () => {
     const raw = "<![CDATA[【喵萌奶茶屋】&amp;【千夏字幕组】&lt;测试&gt;]]>";
     expect(cleanXmlString(raw)).toBe("【喵萌奶茶屋】&【千夏字幕组】<测试>");
+  });
+
+  it("should clean magnet links and extract clean BTIH hashes", () => {
+    const rawMagnet =
+      "magnet:?xt=urn:btih:L6M4LFB66HBK3P7UBWQEFVHZ77ZUIWFM&amp;dn=&amp;tr=http%3A%2F%2F104.143.10.186%3A8000%2Fannounce&amp;tr=udp%3A%2F%2F104.143.10.186%3A8000%2Fannounce";
+    expect(cleanMagnet(rawMagnet)).toBe("magnet:?xt=urn:btih:L6M4LFB66HBK3P7UBWQEFVHZ77ZUIWFM");
   });
 
   it("should extract subtitle group and 1080p quality from standard bracket format", () => {
