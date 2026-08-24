@@ -9,7 +9,11 @@ export const API_ENDPOINTS = {
   U115_NAV: "https://my.115.com/?ct=ajax&ac=nav",
   U115_FILES: "https://webapi.115.com/files",
   U115_FILES_ADD: "https://webapi.115.com/files/add",
+  U115_FILES_MOVE: "https://webapi.115.com/files/move",
+  U115_FILES_EDIT: "https://webapi.115.com/files/edit",
+  U115_FILES_DELETE: "https://webapi.115.com/rb/delete",
   U115_OFFLINE_ADD: "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
+  U115_OFFLINE_TASKS: "https://115.com/web/lixian/?ct=lixian&ac=task_lists",
 
   // DMHY RSS API
   DMHY_RSS: "https://share.dmhy.org/topics/rss/rss.xml",

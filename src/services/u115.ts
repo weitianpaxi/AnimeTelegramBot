@@ -11,6 +11,7 @@ import {
   U115QrTokenResponse,
   U115UserInfo,
 } from "../types";
+import { parseTitle } from "../utils/parser";
 
 export class U115Client {
   private cookie: string;
@@ -132,23 +133,35 @@ export class U115Client {
   }
 
   /**
-   * Finds or creates a directory with given name under parent PID.
+   * Lists files and folders inside a given directory CID.
    */
-  async mkdir(pid: string, name: string): Promise<string> {
+  async listFiles(cid: string): Promise<any[]> {
     try {
-      const listParams = new URLSearchParams({
+      const params = new URLSearchParams({
         aid: "1",
-        cid: pid,
+        cid: String(cid),
         limit: "100",
         show_dir: "1",
       });
 
-      const listRes = await fetch(`${API_ENDPOINTS.U115_FILES}?${listParams.toString()}`, {
+      const res = await fetch(`${API_ENDPOINTS.U115_FILES}?${params.toString()}`, {
         headers: this.headers,
       });
-      const listData = (await listRes.json()) as any;
+      const data = (await res.json()) as any;
+      return data.state && Array.isArray(data.data) ? data.data : [];
+    } catch (err) {
+      console.error(`[115 listFiles] Error listing CID ${cid}:`, err);
+      return [];
+    }
+  }
 
-      const existing = (listData.data || []).find((item: any) => item.n === name);
+  /**
+   * Finds or creates a directory with given name under parent PID.
+   */
+  async mkdir(pid: string, name: string): Promise<string> {
+    try {
+      const items = await this.listFiles(pid);
+      const existing = items.find((item: any) => item.n === name);
       const existingCid = existing ? (existing.cid ?? existing.fid ?? existing.file_id ?? existing.id) : undefined;
       if (existingCid !== undefined) {
         console.log(`[115 mkdir] Found existing folder "${name}" (CID: ${existingCid}) in parent ${pid}`);
@@ -253,5 +266,199 @@ export class U115Client {
         error_msg: String(err),
       };
     }
+  }
+
+  /**
+   * Moves files or folders to a target parent directory CID.
+   */
+  async moveFiles(targetCid: string, fids: string[]): Promise<boolean> {
+    if (fids.length === 0) return true;
+    try {
+      const body = new URLSearchParams();
+      body.append("pid", targetCid);
+      fids.forEach((fid, idx) => {
+        body.append(`fid[${idx}]`, fid);
+      });
+
+      const res = await fetch(API_ENDPOINTS.U115_FILES_MOVE, {
+        method: "POST",
+        headers: {
+          ...this.headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+      });
+      const data: any = await res.json();
+      return !!data.state;
+    } catch (err) {
+      console.error(`[115 moveFiles] Error moving to ${targetCid}:`, err);
+      return false;
+    }
+  }
+
+  /**
+   * Renames a single file or folder in 115.
+   */
+  async renameFile(fid: string, newName: string): Promise<boolean> {
+    try {
+      const body = new URLSearchParams({
+        fid: String(fid),
+        file_name: newName,
+      });
+
+      const res = await fetch(API_ENDPOINTS.U115_FILES_EDIT, {
+        method: "POST",
+        headers: {
+          ...this.headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+      });
+      const data: any = await res.json();
+      return !!data.state;
+    } catch (err) {
+      console.error(`[115 renameFile] Error renaming ${fid} to "${newName}":`, err);
+      return false;
+    }
+  }
+
+  /**
+   * Deletes files or folders to recycle bin.
+   */
+  async deleteFiles(fids: string[]): Promise<boolean> {
+    if (fids.length === 0) return true;
+    try {
+      const body = new URLSearchParams();
+      fids.forEach((fid, idx) => {
+        body.append(`fid[${idx}]`, fid);
+      });
+
+      const res = await fetch(API_ENDPOINTS.U115_FILES_DELETE, {
+        method: "POST",
+        headers: {
+          ...this.headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+      });
+      const data: any = await res.json();
+      return !!data.state;
+    } catch (err) {
+      console.error("[115 deleteFiles] Error deleting files:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Gets list of all offline tasks.
+   */
+  async getOfflineTasks(): Promise<any[]> {
+    try {
+      const res = await fetch(API_ENDPOINTS.U115_OFFLINE_TASKS, {
+        headers: this.headers,
+      });
+      const data: any = await res.json();
+      return data.tasks && Array.isArray(data.tasks) ? data.tasks : [];
+    } catch (err) {
+      console.error("[115 getOfflineTasks] Error:", err);
+      return [];
+    }
+  }
+
+  /**
+   * Organizes and standardizes media files inside `/[Anime Name]/Season [N]/`:
+   * 1. Collects completed task files matching anime name into target Season folder.
+   * 2. Flattens nested episode subfolders inside Season folder.
+   * 3. Renames all media files to standard TV naming: `[AnimeName] S01E[XX].[ext]`.
+   */
+  async organizeSeasonDir(
+    animeName: string,
+    season: number = 1,
+    targetCid?: string,
+    rootCid: string = "0"
+  ): Promise<{ moved: number; renamed: number; sampleNames: string[] }> {
+    const seasonCid = targetCid || (await this.ensureAnimeDir(animeName, season, rootCid));
+    const sStr = String(season).padStart(2, "0");
+    let movedCount = 0;
+    let renamedCount = 0;
+    const sampleNames: string[] = [];
+
+    // Step 1: Scan offline task list for finished downloads matching anime name
+    const tasks = await this.getOfflineTasks();
+    const matchingTasks = tasks.filter(
+      (t) =>
+        (t.name.toLowerCase().includes(animeName.toLowerCase()) ||
+          animeName.toLowerCase().includes(t.name.toLowerCase())) &&
+        (t.status === 2 || t.percentDone === 100) &&
+        t.file_id
+    );
+
+    for (const t of matchingTasks) {
+      const taskFileId = String(t.file_id);
+      const innerItems = await this.listFiles(taskFileId);
+      if (innerItems.length > 0) {
+        // Folder from torrent: move all media files inside to seasonCid
+        const mediaFids: string[] = [];
+        for (const item of innerItems) {
+          if (item.fid) mediaFids.push(String(item.fid));
+        }
+        if (mediaFids.length > 0) {
+          const success = await this.moveFiles(seasonCid, mediaFids);
+          if (success) movedCount += mediaFids.length;
+        }
+      } else {
+        // Direct file
+        const success = await this.moveFiles(seasonCid, [taskFileId]);
+        if (success) movedCount += 1;
+      }
+    }
+
+    // Step 2: Flatten any subfolders currently inside seasonCid
+    const seasonItems = await this.listFiles(seasonCid);
+    const subDirs = seasonItems.filter((it: any) => it.cid && it.cid !== seasonCid);
+
+    for (const dir of subDirs) {
+      const innerFiles = await this.listFiles(String(dir.cid));
+      const fidsToMove: string[] = [];
+      for (const f of innerFiles) {
+        if (f.fid) fidsToMove.push(String(f.fid));
+      }
+      if (fidsToMove.length > 0) {
+        const success = await this.moveFiles(seasonCid, fidsToMove);
+        if (success) movedCount += fidsToMove.length;
+      }
+    }
+
+    // Step 3: Rename all files in seasonCid to standard format
+    const currentFiles = await this.listFiles(seasonCid);
+    for (const file of currentFiles) {
+      if (!file.fid) continue;
+      const oldName = file.n;
+
+      // Extract episode number
+      const parsed = parseTitle(oldName);
+      const extMatch = oldName.match(/\.([a-zA-Z0-9]+)$/);
+      const ext = extMatch ? `.${extMatch[1]}` : ".mkv";
+
+      if (parsed.episodes.length > 0) {
+        const epNum = parsed.episodes[0];
+        const epStr = String(epNum).padStart(2, "0");
+        const standardName = `${animeName} S${sStr}E${epStr}${ext}`;
+
+        if (oldName !== standardName) {
+          const success = await this.renameFile(String(file.fid), standardName);
+          if (success) {
+            renamedCount += 1;
+            if (sampleNames.length < 3) {
+              sampleNames.push(standardName);
+            }
+          }
+        } else if (sampleNames.length < 3) {
+          sampleNames.push(standardName);
+        }
+      }
+    }
+
+    return { moved: movedCount, renamed: renamedCount, sampleNames };
   }
 }

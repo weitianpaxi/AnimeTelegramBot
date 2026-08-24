@@ -128,6 +128,7 @@ curl -F "url=https://115-anime-telegram-bot.<your-subdomain>.workers.dev" \
 | `/login` | 申请 115 扫码登录二维码，扫码并在手机确认后点击按钮绑定 | `/login` |
 | `/status` | 检查 115 登录状态、用户名及绑定的根目录 CID | `/status` |
 | `/dl <作品名> [字幕组]` | 搜索动漫并推送离线任务至 `/[作品名]/Season 1/` | `/dl 葬送的芙莉莲 喵萌奶茶屋` |
+| `/organize <作品名>` | 扫描已完成离线任务，自动展平子目录并按 Emby/Infuse 规范重命名 | `/organize 猫与龙` |
 | `<作品名> [字幕组]` | 直接发送动漫名即可快速触发检索与下载 | `败犬女主太多了` |
 | `/help` 或 `/start` | 查看帮助说明与可用指令列表 | `/help` |
 

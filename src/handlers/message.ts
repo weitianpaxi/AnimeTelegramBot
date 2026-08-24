@@ -40,6 +40,23 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
     return;
   }
 
+  // Command: /organize or /rename or /clean <name> [season]
+  if (
+    text.startsWith("/organize") ||
+    text.startsWith("/rename") ||
+    text.startsWith("/clean")
+  ) {
+    const raw = text.replace(/^\/(organize|rename|clean)\s*/, "").trim();
+    if (!raw) {
+      await tg.sendMessage(chatId, "💡 请输入要整理规整的动漫名称，例如：`/organize 猫与龙`");
+      return;
+    }
+    const [name, seasonStr] = raw.split(/\s+/);
+    const season = seasonStr ? parseInt(seasonStr, 10) || 1 : 1;
+    await handleOrganizeCommand(tg, storage, chatId, name, season);
+    return;
+  }
+
   // Command: /dl <name> [group] or natural query <name> [group]
   if (text.startsWith("/dl ") || !text.startsWith("/")) {
     const raw = text.startsWith("/dl ") ? text.replace(/^\/dl\s+/, "").trim() : text;
@@ -64,9 +81,11 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
     `• \`/status\` — 检查当前 115 登录凭证与账号状态\n` +
     `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
+    `• \`/organize 作品名\` — 自动移动已完成离线文件并重命名为标准刮削格式\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
     `• \`/dl 葬送的芙莉莲 喵萌奶茶屋\`\n` +
+    `• \`/organize 猫与龙\`\n` +
     `• \`败犬女主太多了\`\n\n` +
     `✨ *特性说明：*\n` +
     `资源下载后将自动归档至 \`/[作品名]/Season 1/\`，电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`;
@@ -140,6 +159,46 @@ async function handleStatusCommand(
   }
 }
 
+async function handleOrganizeCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  name: string,
+  season: number = 1
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  await tg.sendMessage(
+    chatId,
+    `🔄 正在扫描并整理《*${name}*》Season ${season} 的离线下载文件与目录层级...`
+  );
+
+  const client = new U115Client(config.cookie);
+  const rootCid = config.anime_root_cid || "0";
+
+  try {
+    const res = await client.organizeSeasonDir(name, season, undefined, rootCid);
+    const sampleText =
+      res.sampleNames.length > 0
+        ? `\n📌 *重命名示例*：\n` + res.sampleNames.map((s) => `• \`${s}\``).join("\n")
+        : "";
+
+    await tg.sendMessage(
+      chatId,
+      `✨ *《${name}》Season ${season} 文件整理完成！*\n\n` +
+        `📦 *提取移动文件数*：${res.moved} 个\n` +
+        `🏷️ *规范重命名文件数*：${res.renamed} 个${sampleText}\n\n` +
+        `📺 目录已保持扁平化规范，电视端挂载（Infuse / Emby / Kodi）即可秒识别！`
+    );
+  } catch (err: any) {
+    await tg.sendMessage(chatId, `❌ 整理文件失败：${err.message || String(err)}`);
+  }
+}
+
 async function handleDownloadCommand(
   tg: TelegramService,
   storage: StorageService,
@@ -180,7 +239,7 @@ async function handleDownloadCommand(
   if (pushRes.state) {
     const isBatch = results.some((r) => r.isBatch);
     const summaryType = isBatch ? "合集打包" : "单集列表";
-    
+
     // Check individual task results if available
     let detailedResultText = "";
     if (Array.isArray(pushRes.result)) {
@@ -203,8 +262,17 @@ async function handleDownloadCommand(
         `📥 *资源模式*：${summaryType}\n` +
         `🔢 *推送数量*：${magnets.length} 个任务${detailedResultText}\n` +
         `📌 *示例发布*：\`${shortTitle}\`\n\n` +
+        `💡 *提示*：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n\`/organize ${name}\`\n\n` +
         `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`
     );
+
+    // Auto-attempt organizing completed cloud cache downloads in the background
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      await client.organizeSeasonDir(name, 1, targetCid, rootCid);
+    } catch {
+      // Background auto-organize failure is non-blocking
+    }
   } else {
     const errorDetail = pushRes.error_msg || JSON.stringify(pushRes);
     const sampleMagnet = magnets[0] || "无";
