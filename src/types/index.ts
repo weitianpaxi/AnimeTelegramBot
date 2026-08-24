@@ -1,0 +1,23 @@
+export * from "./115";
+export * from "./anime";
+export * from "./telegram";
+
+export interface Env {
+  CONFIG_KV: KVNamespace;
+  TG_BOT_TOKEN: string;
+  TG_ADMIN_ID: string;
+}
+
+export interface UserConfig {
+  cookie: string;
+  user_name?: string;
+  anime_root_cid?: string;
+  updated_at: string;
+}
+
+export interface LoginSession {
+  uid: string;
+  time: number;
+  sign: string;
+  created_at?: number;
+}

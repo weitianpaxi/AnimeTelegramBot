@@ -1,0 +1,28 @@
+{
+  "name": "115-anime-telegram-bot",
+  "version": "1.0.0",
+  "description": "Cloudflare Workers based Telegram Bot for automating anime search and 115 cloud drive offline download",
+  "main": "src/index.ts",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "telegram-bot",
+    "115-cloud-drive",
+    "cloudflare-workers",
+    "dmhy",
+    "anime"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20240806.0",
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5",
+    "wrangler": "^3.72.0"
+  }
+}

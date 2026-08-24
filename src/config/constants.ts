@@ -1,0 +1,28 @@
+export const API_ENDPOINTS = {
+  // 115 QR Login APIs
+  U115_QR_TOKEN: "https://qrcodeapi.115.com/api/1.0/web/1.0/token/",
+  U115_QR_IMAGE: "https://qrcodeapi.115.com/api/1.0/mac/1.0/qrcode",
+  U115_QR_STATUS: "https://qrcodeapi.115.com/get/status/",
+  U115_QR_LOGIN: "https://passportapi.115.com/app/1.0/web/1.0/login/qrcode/",
+
+  // 115 Drive APIs
+  U115_NAV: "https://my.115.com/?ct=ajax&ac=nav",
+  U115_FILES: "https://115.com/files",
+  U115_FILES_ADD: "https://115.com/files/add",
+  U115_OFFLINE_ADD: "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
+
+  // DMHY RSS API
+  DMHY_RSS: "https://share.dmhy.org/topics/rss/rss.xml",
+
+  // Telegram Bot API base
+  TELEGRAM_API_BASE: "https://api.telegram.org/bot",
+} as const;
+
+export const KV_KEYS = {
+  CONFIG: "config",
+  LOGIN_SESSION_PREFIX: "login_session:",
+  DEFAULT_SESSION_TTL: 300, // 5 minutes
+} as const;
+
+export const DEFAULT_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";

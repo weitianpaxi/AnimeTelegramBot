@@ -1,0 +1,106 @@
+import { API_ENDPOINTS } from "../config/constants";
+import { SendMessageOptions, SendPhotoOptions } from "../types/telegram";
+
+export class TelegramService {
+  private botToken: string;
+  private apiBase: string;
+
+  constructor(botToken: string) {
+    this.botToken = botToken;
+    this.apiBase = `${API_ENDPOINTS.TELEGRAM_API_BASE}${botToken}`;
+  }
+
+  /**
+   * Sends a text message to the specified Telegram chat.
+   */
+  async sendMessage(
+    chatId: number | string,
+    text: string,
+    options: SendMessageOptions = { parse_mode: "Markdown" }
+  ): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.apiBase}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: options.parse_mode,
+          reply_markup: options.reply_markup,
+          disable_web_page_preview: options.disable_web_page_preview,
+        }),
+      });
+
+      if (!res.ok) {
+        console.error("Failed to sendMessage:", await res.text());
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error("Error in sendMessage:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Sends a photo (e.g. 115 login QR code) to the specified Telegram chat.
+   */
+  async sendPhoto(
+    chatId: number | string,
+    photoUrl: string,
+    options: SendPhotoOptions = {}
+  ): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.apiBase}/sendPhoto`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          photo: photoUrl,
+          caption: options.caption,
+          parse_mode: options.parse_mode || "Markdown",
+          reply_markup: options.reply_markup,
+        }),
+      });
+
+      if (!res.ok) {
+        console.error("Failed to sendPhoto:", await res.text());
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error("Error in sendPhoto:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Responds to an inline callback query.
+   */
+  async answerCallbackQuery(
+    callbackQueryId: string,
+    text?: string,
+    showAlert: boolean = false
+  ): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.apiBase}/answerCallbackQuery`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callback_query_id: callbackQueryId,
+          text,
+          show_alert: showAlert,
+        }),
+      });
+
+      if (!res.ok) {
+        console.error("Failed to answerCallbackQuery:", await res.text());
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error("Error in answerCallbackQuery:", err);
+      return false;
+    }
+  }
+}

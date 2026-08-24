@@ -1,0 +1,60 @@
+import { Env, LoginSession, UserConfig } from "../types";
+import { KV_KEYS } from "../config/constants";
+
+export class StorageService {
+  private kv: KVNamespace;
+
+  constructor(kv: KVNamespace) {
+    this.kv = kv;
+  }
+
+  /**
+   * Retrieves the saved 115 user configuration from KV.
+   */
+  async getUserConfig(): Promise<UserConfig | null> {
+    const data = await this.kv.get(KV_KEYS.CONFIG);
+    if (!data) return null;
+    try {
+      return JSON.parse(data) as UserConfig;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Saves or updates the 115 user configuration in KV.
+   */
+  async saveUserConfig(config: UserConfig): Promise<void> {
+    await this.kv.put(KV_KEYS.CONFIG, JSON.stringify(config));
+  }
+
+  /**
+   * Saves a temporary login session for 115 QR authentication.
+   */
+  async saveLoginSession(session: LoginSession, ttlSeconds: number = KV_KEYS.DEFAULT_SESSION_TTL): Promise<void> {
+    const key = `${KV_KEYS.LOGIN_SESSION_PREFIX}${session.uid}`;
+    await this.kv.put(key, JSON.stringify(session), { expirationTtl: ttlSeconds });
+  }
+
+  /**
+   * Retrieves a temporary login session by UID.
+   */
+  async getLoginSession(uid: string): Promise<LoginSession | null> {
+    const key = `${KV_KEYS.LOGIN_SESSION_PREFIX}${uid}`;
+    const data = await this.kv.get(key);
+    if (!data) return null;
+    try {
+      return JSON.parse(data) as LoginSession;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Deletes a login session once completed or invalid.
+   */
+  async deleteLoginSession(uid: string): Promise<void> {
+    const key = `${KV_KEYS.LOGIN_SESSION_PREFIX}${uid}`;
+    await this.kv.delete(key);
+  }
+}
