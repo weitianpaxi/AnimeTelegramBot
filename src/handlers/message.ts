@@ -1,9 +1,9 @@
-import { Env, TelegramMessage, UserConfig } from "../types";
+import { Env, SourceType, TelegramMessage, UserConfig } from "../types";
 import { StorageService } from "../services/storage";
 import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
-import { searchDMHY } from "../services/dmhy";
-import { renderFolderBrowser } from "./callback";
+import { searchAnimeResources } from "../services/aggregator";
+import { renderFolderBrowser, renderSourceSelector } from "./callback";
 
 /**
  * Handles incoming text messages and commands from Telegram.
@@ -38,6 +38,13 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
   // Command: /status
   if (text === "/status") {
     await handleStatusCommand(tg, storage, chatId);
+    return;
+  }
+
+  // Command: /source [auto|mikan|dmhy]
+  if (text === "/source" || text.startsWith("/source ")) {
+    const rawArg = text.replace(/^\/source\s*/, "").trim().toLowerCase();
+    await handleSourceCommand(tg, storage, chatId, rawArg);
     return;
   }
 
@@ -84,21 +91,23 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
 async function sendHelpMessage(tg: TelegramService, chatId: number | string): Promise<void> {
   const helpText =
-    `🎬 *115 动漫自动归档下载机器人*\n\n` +
+    `🎬 *115 动漫自动归档下载机器人 (v1.1)*\n\n` +
     `📖 *支持的指令：*\n` +
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
-    `• \`/status\` — 检查 115 登录凭证与当前保存目录状态\n` +
+    `• \`/status\` — 检查 115 登录、保存目录与数据源状态\n` +
+    `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
     `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
     `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
     `• \`/organize 作品名\` — 自动移动已完成离线文件并重命名为标准刮削格式\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
-    `• \`/setpath\` 或 \`/setpath /影视/动漫\`\n` +
+    `• \`/source\` 或 \`/source auto\`\n` +
+    `• \`/setpath /影视/动漫\`\n` +
     `• \`/dl 葬送的芙莉莲 喵萌奶茶屋\`\n` +
     `• \`/organize 猫与龙\`\n` +
     `• \`败犬女主太多了\`\n\n` +
     `✨ *特性说明：*\n` +
-    `资源下载后将自动归档至设定的目标目录（如 \`/动漫/[作品名]/Season 1/\`），电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`;
+    `支持蜜柑计划 (Mikan) + 动漫花园 (DMHY) 智能多源聚合，资源下载后自动归档并规范重命名，电视端挂载即可直接秒播！`;
 
   await tg.sendMessage(chatId, helpText);
 }
@@ -159,14 +168,24 @@ async function handleStatusCommand(
       : "未知";
     const currentPath = config.anime_root_path || "/";
     const currentCid = config.anime_root_cid || "0";
+    const currentSource: SourceType = (config.preferred_source as SourceType) || "auto";
+
+    const sourceMap: Record<SourceType, string> = {
+      auto: "🤖 智能多源聚合 (Mikan + DMHY)",
+      mikan: "🍊 仅蜜柑计划 (Mikan)",
+      dmhy: "🌸 仅动漫花园 (DMHY)",
+    };
+
+    const sourceLabel = sourceMap[currentSource] || sourceMap.auto;
 
     await tg.sendMessage(
       chatId,
       `✅ *115 状态正常*\n` +
         `👤 账号: *${info.user_name}*\n` +
         `🕒 授权更新时间: ${updatedDate}\n` +
-        `📁 动漫默认保存目录: \`${currentPath}\` (CID: \`${currentCid}\`)\n\n` +
-        `💡 如需修改存储位置，请点击下方按钮或发送 \`/setpath\``,
+        `📁 动漫默认保存目录: \`${currentPath}\` (CID: \`${currentCid}\`)\n` +
+        `🌐 数据源策略: *${sourceMap[currentSource]}*\n\n` +
+        `💡 如需修改存储位置或数据源，请点击下方按钮：`,
       {
         parse_mode: "Markdown",
         reply_markup: {
@@ -176,6 +195,10 @@ async function handleStatusCommand(
                 text: "⚙️ 修改默认保存目录",
                 callback_data: `browse_dir:${currentCid === "0" ? "0" : currentCid}`,
               },
+              {
+                text: "🌐 配置数据源",
+                callback_data: "set_source:auto",
+              },
             ],
           ],
         },
@@ -184,6 +207,58 @@ async function handleStatusCommand(
   } else {
     await tg.sendMessage(chatId, "⚠️ 115 登录凭证已失效，请重新发送 `/login` 扫码。");
   }
+}
+
+async function handleSourceCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  arg: string
+): Promise<void> {
+  const config = (await storage.getUserConfig()) || {
+    cookie: "",
+    updated_at: new Date().toISOString(),
+  };
+
+  if (!arg) {
+    // Show interactive source selector
+    const current = config.preferred_source || "auto";
+    const { text, inline_keyboard } = renderSourceSelector(current);
+    await tg.sendMessage(chatId, text, {
+      parse_mode: "Markdown",
+      reply_markup: { inline_keyboard },
+    });
+    return;
+  }
+
+  if (arg !== "auto" && arg !== "mikan" && arg !== "dmhy") {
+    await tg.sendMessage(
+      chatId,
+      "💡 无效的数据源参数。支持：`/source auto`、`/source mikan` 或 `/source dmhy`"
+    );
+    return;
+  }
+
+  const updatedConfig: UserConfig = {
+    ...config,
+    preferred_source: arg,
+    updated_at: new Date().toISOString(),
+  };
+
+  await storage.saveUserConfig(updatedConfig);
+
+  const sourceNameMap: Record<SourceType, string> = {
+    auto: "🤖 智能多源聚合 (优先蜜柑，无果回退动漫花园)",
+    mikan: "🍊 仅蜜柑计划 (Mikan Project)",
+    dmhy: "🌸 仅动漫花园 (DMHY)",
+  };
+
+  await tg.sendMessage(
+    chatId,
+    `🎉 *数据源策略已更新！*\n\n` +
+      `📍 *当前策略*：${sourceNameMap[arg]}\n\n` +
+      `后续所有搜索将按照此策略自动获取动漫资源。`
+  );
 }
 
 async function handleSetPathCommand(
@@ -292,20 +367,28 @@ async function handleDownloadCommand(
   }
 
   const groupTip = group ? ` (字幕组: *${group}*)` : "";
-  await tg.sendMessage(chatId, `🔍 正在 DMHY 检索《*${name}*》${groupTip}...`);
+  await tg.sendMessage(chatId, `🔍 正在检索《*${name}*》${groupTip}...`);
 
-  const results = await searchDMHY(name, group);
+  const searchResult = await searchAnimeResources({
+    name,
+    subgroup: group,
+    source: config.preferred_source || "auto",
+  });
+
+  const { releases: results, sourceUsed, totalSizeFormatted } = searchResult;
+
   if (results.length === 0) {
     await tg.sendMessage(
       chatId,
-      `❌ 未在 DMHY 找到匹配《*${name}*》${group ? ` (字幕组: ${group})` : ""} 的资源，请尝试缩短或更换关键词。`
+      `❌ 未找到匹配《*${name}*》${group ? ` (字幕组: ${group})` : ""} 的有效资源，请尝试缩短或更换关键词。`
     );
     return;
   }
 
+  const sizeText = totalSizeFormatted ? ` (约 *${totalSizeFormatted}*)` : "";
   await tg.sendMessage(
     chatId,
-    `📦 找到 *${results.length}* 个有效资源，正在 115 网盘中创建目录并提交离线任务...`
+    `📦 找到 *${results.length}* 个有效资源${sizeText}，来自【*${sourceUsed}*】\n正在 115 网盘中创建目录并提交离线任务...`
   );
 
   const client = new U115Client(config.cookie);
@@ -339,9 +422,10 @@ async function handleDownloadCommand(
       chatId,
       `✅ *全部任务已推送到 115 网盘！*\n\n` +
         `🎬 *作品*：《${name}》\n` +
+        `🌐 *数据来源*：${sourceUsed}\n` +
         `📁 *保存目录*：\`${savePathDisplay}\`\n` +
         `📥 *资源模式*：${summaryType}\n` +
-        `🔢 *推送数量*：${magnets.length} 个任务${detailedResultText}\n` +
+        `🔢 *推送数量*：${magnets.length} 个任务${sizeText}${detailedResultText}\n` +
         `📌 *示例发布*：\`${shortTitle}\`\n\n` +
         `💡 *提示*：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n\`/organize ${name}\`\n\n` +
         `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`

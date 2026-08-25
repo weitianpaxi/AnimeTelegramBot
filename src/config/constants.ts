@@ -15,6 +15,11 @@ export const API_ENDPOINTS = {
   U115_OFFLINE_ADD: "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
   U115_OFFLINE_TASKS: "https://115.com/web/lixian/?ct=lixian&ac=task_lists",
 
+  // Mikan Project (蜜柑计划) RSS APIs
+  MIKAN_SEARCH_RSS: "https://mikanani.me/RSS/Search",
+  MIKAN_BANGUMI_RSS: "https://mikanani.me/RSS/Bangumi",
+  MIKAN_CLASSIC_RSS: "https://mikanani.me/RSS/Classic",
+
   // DMHY RSS API
   DMHY_RSS: "https://share.dmhy.org/topics/rss/rss.xml",
 

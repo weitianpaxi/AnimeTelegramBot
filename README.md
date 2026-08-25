@@ -126,7 +126,8 @@ curl -F "url=https://115-anime-telegram-bot.<your-subdomain>.workers.dev" \
 | 指令 / 消息 | 说明 | 示例 |
 |---|---|---|
 | `/login` | 申请 115 扫码登录二维码，扫码并在手机确认后点击按钮绑定 | `/login` |
-| `/status` | 检查 115 登录状态、用户名及绑定的根目录 CID | `/status` |
+| `/status` | 检查 115 登录状态、用户名及绑定的根目录 CID 与数据源 | `/status` |
+| `/source [源]` | 配置动漫数据源（智能多源聚合 / 蜜柑计划 / 动漫花园） | `/source auto` |
 | `/setpath [路径]` | 交互式按钮浏览目录或直接指定默认存储路径 | `/setpath /影视/动漫` |
 | `/dl <作品名> [字幕组]` | 搜索动漫并推送离线任务至 `/[作品名]/Season 1/` | `/dl 葬送的芙莉莲 喵萌奶茶屋` |
 | `/organize <作品名>` | 扫描已完成离线任务，自动展平子目录并按 Emby/Infuse 规范重命名 | `/organize 猫与龙` |
@@ -152,6 +153,6 @@ npm run dev
 
 ## 🗺️ 后续迭代路线图
 
-- [ ] **v1.1**: 接入 Mikan Project (蜜柑计划) 结构化 RSS / API。
+- [x] **v1.1**: 接入 Mikan Project (蜜柑计划) 结构化 RSS 与智能多源聚合引擎。
 - [ ] **v1.2**: 基于 Cloudflare Workers Cron Triggers 的新番自动定时追更机制。
 - [ ] **v1.3**: 检索多字幕组/清晰度时的 Telegram 内联卡片交互式选择。

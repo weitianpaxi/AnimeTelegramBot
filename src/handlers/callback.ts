@@ -1,7 +1,49 @@
-import { Env, InlineKeyboardButton, TelegramCallbackQuery, UserConfig } from "../types";
+import { Env, InlineKeyboardButton, SourceType, TelegramCallbackQuery, UserConfig } from "../types";
 import { StorageService } from "../services/storage";
 import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
+
+/**
+ * Renders data source selector text and inline keyboard.
+ */
+export function renderSourceSelector(currentSource: SourceType = "auto"): {
+  text: string;
+  inline_keyboard: InlineKeyboardButton[][];
+} {
+  const sourceNameMap: Record<SourceType, string> = {
+    auto: "🤖 智能多源聚合 (优先蜜柑，无果回退动漫花园)",
+    mikan: "🍊 仅蜜柑计划 (Mikan Project)",
+    dmhy: "🌸 仅动漫花园 (DMHY)",
+  };
+
+  const text =
+    `⚙️ *配置动漫检索数据源*\n\n` +
+    `📍 *当前策略*：${sourceNameMap[currentSource]}\n\n` +
+    `请在下方选择您偏好的检索数据源：`;
+
+  const keyboard: InlineKeyboardButton[][] = [
+    [
+      {
+        text: currentSource === "auto" ? "✅ 🤖 智能多源聚合 (推荐)" : "🤖 智能多源聚合 (推荐)",
+        callback_data: "set_source:auto",
+      },
+    ],
+    [
+      {
+        text: currentSource === "mikan" ? "✅ 🍊 仅蜜柑计划 (Mikan)" : "🍊 仅蜜柑计划 (Mikan)",
+        callback_data: "set_source:mikan",
+      },
+    ],
+    [
+      {
+        text: currentSource === "dmhy" ? "✅ 🌸 仅动漫花园 (DMHY)" : "🌸 仅动漫花园 (DMHY)",
+        callback_data: "set_source:dmhy",
+      },
+    ],
+  ];
+
+  return { text, inline_keyboard: keyboard };
+}
 
 /**
  * Renders directory browser text and inline keyboard for Telegram.
@@ -20,7 +62,7 @@ export async function renderFolderBrowser(
 
   const keyboard: InlineKeyboardButton[][] = [];
 
-  // Folder navigation buttons (up to 20 folders, 1 per row for long names)
+  // Folder navigation buttons (up to 15 folders, 1 per row for long names)
   for (const f of folders.slice(0, 15)) {
     const displayName = f.name.length > 25 ? f.name.slice(0, 23) + "..." : f.name;
     keyboard.push([
@@ -204,6 +246,42 @@ export async function handleCallback(
           `📁 *保存路径*：\`${currentPath}\`\n` +
           `🔢 *目录 CID*：\`${cid}\`\n\n` +
           `📺 以后所有动漫下载将自动保存在：\n\`${sampleDir}\``,
+        { parse_mode: "Markdown" }
+      );
+    }
+    return;
+  }
+
+  // 4. Handle Source Preference Selection: set_source:<type>
+  if (data.startsWith("set_source:")) {
+    const newSource = data.replace("set_source:", "").trim() as SourceType;
+    const config = (await storage.getUserConfig()) || {
+      cookie: "",
+      updated_at: new Date().toISOString(),
+    };
+
+    const updatedConfig: UserConfig = {
+      ...config,
+      preferred_source: newSource,
+      updated_at: new Date().toISOString(),
+    };
+
+    await storage.saveUserConfig(updatedConfig);
+    await tg.answerCallbackQuery(callbackId, "🎉 数据源偏好已更新！");
+
+    const sourceNameMap: Record<SourceType, string> = {
+      auto: "🤖 智能多源聚合 (优先蜜柑，无果回退动漫花园)",
+      mikan: "🍊 仅蜜柑计划 (Mikan Project)",
+      dmhy: "🌸 仅动漫花园 (DMHY)",
+    };
+
+    if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `🎉 *数据源配置已更新！*\n\n` +
+          `📍 *当前策略*：${sourceNameMap[newSource]}\n\n` +
+          `后续所有搜索将按照此策略自动获取动漫资源。`,
         { parse_mode: "Markdown" }
       );
     }

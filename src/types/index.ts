@@ -1,3 +1,5 @@
+import { SourceType } from "./anime";
+
 export * from "./115";
 export * from "./anime";
 export * from "./telegram";
@@ -13,6 +15,7 @@ export interface UserConfig {
   user_name?: string;
   anime_root_cid?: string;
   anime_root_path?: string;
+  preferred_source?: SourceType;
   updated_at: string;
 }
 

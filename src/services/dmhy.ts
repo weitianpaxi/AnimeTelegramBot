@@ -1,6 +1,15 @@
 import { API_ENDPOINTS, DEFAULT_USER_AGENT } from "../config/constants";
-import { AnimeRelease } from "../types";
+import { AnimeProvider, AnimeRelease } from "../types";
 import { parseTitle, cleanXmlString, cleanMagnet } from "../utils/parser";
+
+export class DMHYProvider implements AnimeProvider {
+  readonly name = "dmhy";
+  readonly displayName = "动漫花园 (DMHY)";
+
+  async search(animeName: string, subgroup: string = ""): Promise<AnimeRelease[]> {
+    return searchDMHY(animeName, subgroup);
+  }
+}
 
 /**
  * Searches DMHY via RSS XML and parses/deduplicates anime releases.
@@ -68,6 +77,7 @@ export function parseDmhyRssXml(
       items.push({
         ...parsed,
         magnet,
+        source: "dmhy",
       });
     }
   }

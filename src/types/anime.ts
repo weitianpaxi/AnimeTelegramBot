@@ -1,3 +1,5 @@
+export type SourceType = "auto" | "mikan" | "dmhy";
+
 export interface AnimeRelease {
   rawTitle: string;
   magnet: string;
@@ -6,6 +8,10 @@ export interface AnimeRelease {
   isBatch: boolean;
   quality: string;
   lang: string;
+  size?: number; // Size in bytes
+  sizeFormatted?: string; // e.g. "650 MB" or "1.2 GB"
+  pubDate?: string;
+  source?: string;
 }
 
 export interface ParsedTitleInfo {
@@ -20,4 +26,11 @@ export interface ParsedTitleInfo {
 export interface SearchAnimeOptions {
   name: string;
   subgroup?: string;
+  source?: SourceType;
+}
+
+export interface AnimeProvider {
+  readonly name: string;
+  readonly displayName: string;
+  search(animeName: string, subgroup?: string): Promise<AnimeRelease[]>;
 }
