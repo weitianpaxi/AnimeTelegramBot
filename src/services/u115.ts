@@ -482,23 +482,33 @@ export class U115Client {
     const matchingTasks = tasks.filter(
       (t) =>
         (t.name.toLowerCase().includes(animeName.toLowerCase()) ||
-          animeName.toLowerCase().includes(t.name.toLowerCase())) &&
+          animeName.toLowerCase().includes(t.name.toLowerCase()) ||
+          (officialTitle && t.name.toLowerCase().includes(officialTitle.toLowerCase()))) &&
         (t.status === 2 || t.percentDone === 100) &&
         t.file_id
     );
 
+    const taskFidsToDelete: string[] = [];
+
     for (const t of matchingTasks) {
       const taskFileId = String(t.file_id);
+      if (taskFileId === seasonCid) continue;
+
       const innerItems = await this.listFiles(taskFileId);
       if (innerItems.length > 0) {
-        // Folder from torrent: move all media files inside to seasonCid
+        // Folder from torrent: move all media and subtitle files inside to seasonCid
         const mediaFids: string[] = [];
         for (const item of innerItems) {
           if (item.fid) mediaFids.push(String(item.fid));
         }
         if (mediaFids.length > 0) {
           const success = await this.moveFiles(seasonCid, mediaFids);
-          if (success) movedCount += mediaFids.length;
+          if (success) {
+            movedCount += mediaFids.length;
+            taskFidsToDelete.push(taskFileId);
+          }
+        } else {
+          taskFidsToDelete.push(taskFileId);
         }
       } else {
         // Direct file
@@ -507,27 +517,65 @@ export class U115Client {
       }
     }
 
-    // Step 2: Flatten any subfolders currently inside seasonCid
+    if (taskFidsToDelete.length > 0) {
+      console.log(`[115 Organize] Deleting ${taskFidsToDelete.length} obsolete task folders...`);
+      await this.deleteFiles(taskFidsToDelete);
+    }
+
+    // Step 2: Flatten any subfolders currently inside seasonCid and delete them
     const seasonItems = await this.listFiles(seasonCid);
-    const subDirs = seasonItems.filter((it: any) => it.cid && it.cid !== seasonCid);
+    const subDirs = seasonItems.filter((it: any) => it.cid && String(it.cid) !== String(seasonCid));
+    const subDirsToDelete: string[] = [];
 
     for (const dir of subDirs) {
-      const innerFiles = await this.listFiles(String(dir.cid));
+      const dirCid = String(dir.cid);
+      const innerFiles = await this.listFiles(dirCid);
       const fidsToMove: string[] = [];
       for (const f of innerFiles) {
         if (f.fid) fidsToMove.push(String(f.fid));
       }
       if (fidsToMove.length > 0) {
         const success = await this.moveFiles(seasonCid, fidsToMove);
-        if (success) movedCount += fidsToMove.length;
+        if (success) {
+          movedCount += fidsToMove.length;
+          subDirsToDelete.push(dirCid);
+        }
+      } else {
+        // Empty directory
+        subDirsToDelete.push(dirCid);
       }
+    }
+
+    if (subDirsToDelete.length > 0) {
+      console.log(`[115 Organize] Deleting ${subDirsToDelete.length} empty nested subfolders inside Season dir...`);
+      await this.deleteFiles(subDirsToDelete);
     }
 
     // Step 3: Rename all files in seasonCid to standard format
     const currentFiles = await this.listFiles(seasonCid);
+    const junkFidsToDelete: string[] = [];
+
     for (const file of currentFiles) {
       if (!file.fid) continue;
       const oldName = file.n;
+      const lower = oldName.toLowerCase();
+
+      // Clean up common useless metadata / ad files
+      if (
+        lower.endsWith(".url") ||
+        lower.endsWith(".torrent") ||
+        lower.endsWith(".htm") ||
+        lower.endsWith(".html") ||
+        (lower.endsWith(".txt") &&
+          (lower.includes("thz") ||
+            lower.includes("url") ||
+            lower.includes("声明") ||
+            lower.includes("更多") ||
+            lower.includes("发布")))
+      ) {
+        junkFidsToDelete.push(String(file.fid));
+        continue;
+      }
 
       // Extract episode number
       const parsed = parseTitle(oldName);
@@ -551,6 +599,11 @@ export class U115Client {
           sampleNames.push(standardName);
         }
       }
+    }
+
+    if (junkFidsToDelete.length > 0) {
+      console.log(`[115 Organize] Deleting ${junkFidsToDelete.length} junk ad files...`);
+      await this.deleteFiles(junkFidsToDelete);
     }
 
     return {
