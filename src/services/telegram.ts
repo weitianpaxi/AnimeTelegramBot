@@ -75,6 +75,40 @@ export class TelegramService {
   }
 
   /**
+   * Edits the text of an existing message in Telegram.
+   */
+  async editMessageText(
+    chatId: number | string,
+    messageId: number,
+    text: string,
+    options: SendMessageOptions = { parse_mode: "Markdown" }
+  ): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.apiBase}/editMessageText`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          message_id: messageId,
+          text,
+          parse_mode: options.parse_mode,
+          reply_markup: options.reply_markup,
+          disable_web_page_preview: options.disable_web_page_preview,
+        }),
+      });
+
+      if (!res.ok) {
+        console.error("Failed to editMessageText:", await res.text());
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.error("Error in editMessageText:", err);
+      return false;
+    }
+  }
+
+  /**
    * Responds to an inline callback query.
    */
   async answerCallbackQuery(

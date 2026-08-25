@@ -12,6 +12,7 @@ export interface UserConfig {
   cookie: string;
   user_name?: string;
   anime_root_cid?: string;
+  anime_root_path?: string;
   updated_at: string;
 }
 

@@ -1,7 +1,60 @@
-import { Env, TelegramCallbackQuery, UserConfig } from "../types";
+import { Env, InlineKeyboardButton, TelegramCallbackQuery, UserConfig } from "../types";
 import { StorageService } from "../services/storage";
 import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
+
+/**
+ * Renders directory browser text and inline keyboard for Telegram.
+ */
+export async function renderFolderBrowser(
+  client: U115Client,
+  cid: string = "0"
+): Promise<{ text: string; inline_keyboard: InlineKeyboardButton[][] }> {
+  const { folders, currentPath, parentCid } = await client.listSubFolders(cid);
+
+  const text =
+    `📁 *选择动漫默认保存目录*\n\n` +
+    `📍 *当前路径*：\`${currentPath}\`\n` +
+    `🔢 *当前 CID*：\`${cid}\`\n\n` +
+    `请在下方点击子文件夹进入，或直接设为默认保存目录：`;
+
+  const keyboard: InlineKeyboardButton[][] = [];
+
+  // Folder navigation buttons (up to 20 folders, 1 per row for long names)
+  for (const f of folders.slice(0, 15)) {
+    const displayName = f.name.length > 25 ? f.name.slice(0, 23) + "..." : f.name;
+    keyboard.push([
+      {
+        text: `📁 ${displayName}`,
+        callback_data: `browse_dir:${f.cid}`,
+      },
+    ]);
+  }
+
+  // Control row
+  const controlRow: InlineKeyboardButton[] = [];
+  if (cid !== "0") {
+    controlRow.push({
+      text: "🔙 返回上一级",
+      callback_data: `browse_dir:${parentCid}`,
+    });
+  }
+  controlRow.push({
+    text: "🔄 刷新",
+    callback_data: `browse_dir:${cid}`,
+  });
+  keyboard.push(controlRow);
+
+  // Confirm selection button
+  keyboard.push([
+    {
+      text: `✅ 将当前路径设为默认目录`,
+      callback_data: `select_dir:${cid}`,
+    },
+  ]);
+
+  return { text, inline_keyboard: keyboard };
+}
 
 /**
  * Handles incoming inline keyboard callback queries from Telegram.
@@ -14,6 +67,7 @@ export async function handleCallback(
   const storage = new StorageService(env.CONFIG_KV);
   const callbackId = callbackQuery.id;
   const chatId = callbackQuery.message?.chat.id;
+  const messageId = callbackQuery.message?.message_id;
   const data = callbackQuery.data || "";
 
   // ACL Check on callback
@@ -26,7 +80,7 @@ export async function handleCallback(
     return;
   }
 
-  // Handle 115 QR Login Check
+  // 1. Handle 115 QR Login Check
   if (data.startsWith("check_login:")) {
     const uid = data.replace("check_login:", "").trim();
     const session = await storage.getLoginSession(uid);
@@ -91,5 +145,68 @@ export async function handleCallback(
         true
       );
     }
+    return;
+  }
+
+  // 2. Handle Folder Browser Navigation: browse_dir:<cid>
+  if (data.startsWith("browse_dir:")) {
+    const cid = data.replace("browse_dir:", "").trim() || "0";
+    const config = await storage.getUserConfig();
+
+    if (!config || !config.cookie) {
+      await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
+      return;
+    }
+
+    const client = new U115Client(config.cookie);
+    const { text, inline_keyboard } = await renderFolderBrowser(client, cid);
+
+    if (chatId && messageId) {
+      await tg.editMessageText(chatId, messageId, text, {
+        parse_mode: "Markdown",
+        reply_markup: { inline_keyboard },
+      });
+    }
+    await tg.answerCallbackQuery(callbackId);
+    return;
+  }
+
+  // 3. Handle Folder Selection: select_dir:<cid>
+  if (data.startsWith("select_dir:")) {
+    const cid = data.replace("select_dir:", "").trim() || "0";
+    const config = await storage.getUserConfig();
+
+    if (!config || !config.cookie) {
+      await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
+      return;
+    }
+
+    const client = new U115Client(config.cookie);
+    const { currentPath } = await client.listSubFolders(cid);
+
+    const updatedConfig: UserConfig = {
+      ...config,
+      anime_root_cid: cid,
+      anime_root_path: currentPath,
+      updated_at: new Date().toISOString(),
+    };
+
+    await storage.saveUserConfig(updatedConfig);
+    await tg.answerCallbackQuery(callbackId, "🎉 默认目录保存成功！");
+
+    const sampleDir = currentPath === "/" ? "/[作品名]/Season 1/" : `${currentPath}/[作品名]/Season 1/`;
+
+    if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `🎉 *动漫默认保存目录设置成功！*\n\n` +
+          `📁 *保存路径*：\`${currentPath}\`\n` +
+          `🔢 *目录 CID*：\`${cid}\`\n\n` +
+          `📺 以后所有动漫下载将自动保存在：\n\`${sampleDir}\``,
+        { parse_mode: "Markdown" }
+      );
+    }
+    return;
   }
 }

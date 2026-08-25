@@ -3,6 +3,7 @@ import { StorageService } from "../services/storage";
 import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
 import { searchDMHY } from "../services/dmhy";
+import { renderFolderBrowser } from "./callback";
 
 /**
  * Handles incoming text messages and commands from Telegram.
@@ -37,6 +38,13 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
   // Command: /status
   if (text === "/status") {
     await handleStatusCommand(tg, storage, chatId);
+    return;
+  }
+
+  // Command: /setpath or /folder
+  if (text === "/setpath" || text === "/folder" || text.startsWith("/setpath ") || text.startsWith("/folder ")) {
+    const rawPath = text.replace(/^\/(setpath|folder)\s*/, "").trim();
+    await handleSetPathCommand(tg, storage, chatId, rawPath);
     return;
   }
 
@@ -79,16 +87,18 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `🎬 *115 动漫自动归档下载机器人*\n\n` +
     `📖 *支持的指令：*\n` +
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
-    `• \`/status\` — 检查当前 115 登录凭证与账号状态\n` +
+    `• \`/status\` — 检查 115 登录凭证与当前保存目录状态\n` +
+    `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
     `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
     `• \`/organize 作品名\` — 自动移动已完成离线文件并重命名为标准刮削格式\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
+    `• \`/setpath\` 或 \`/setpath /影视/动漫\`\n` +
     `• \`/dl 葬送的芙莉莲 喵萌奶茶屋\`\n` +
     `• \`/organize 猫与龙\`\n` +
     `• \`败犬女主太多了\`\n\n` +
     `✨ *特性说明：*\n` +
-    `资源下载后将自动归档至 \`/[作品名]/Season 1/\`，电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`;
+    `资源下载后将自动归档至设定的目标目录（如 \`/动漫/[作品名]/Season 1/\`），电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`;
 
   await tg.sendMessage(chatId, helpText);
 }
@@ -147,15 +157,84 @@ async function handleStatusCommand(
     const updatedDate = config.updated_at
       ? new Date(config.updated_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })
       : "未知";
+    const currentPath = config.anime_root_path || "/";
+    const currentCid = config.anime_root_cid || "0";
+
     await tg.sendMessage(
       chatId,
       `✅ *115 状态正常*\n` +
         `👤 账号: *${info.user_name}*\n` +
         `🕒 授权更新时间: ${updatedDate}\n` +
-        `📁 默认归档根目录 CID: \`${config.anime_root_cid || "0"}\``
+        `📁 动漫默认保存目录: \`${currentPath}\` (CID: \`${currentCid}\`)\n\n` +
+        `💡 如需修改存储位置，请点击下方按钮或发送 \`/setpath\``,
+      {
+        parse_mode: "Markdown",
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "⚙️ 修改默认保存目录",
+                callback_data: `browse_dir:${currentCid === "0" ? "0" : currentCid}`,
+              },
+            ],
+          ],
+        },
+      }
     );
   } else {
     await tg.sendMessage(chatId, "⚠️ 115 登录凭证已失效，请重新发送 `/login` 扫码。");
+  }
+}
+
+async function handleSetPathCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  rawPath: string
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  const client = new U115Client(config.cookie);
+
+  if (!rawPath) {
+    // Interactive button directory browser
+    const currentCid = config.anime_root_cid || "0";
+    const { text, inline_keyboard } = await renderFolderBrowser(client, currentCid);
+    await tg.sendMessage(chatId, text, {
+      parse_mode: "Markdown",
+      reply_markup: { inline_keyboard },
+    });
+    return;
+  }
+
+  // Direct text path resolution (e.g. /影视/动漫)
+  await tg.sendMessage(chatId, `🔄 正在解析并创建 115 路径：\`${rawPath}\`...`);
+  try {
+    const resolved = await client.resolvePathToCid(rawPath, "0");
+    const updatedConfig: UserConfig = {
+      ...config,
+      anime_root_cid: resolved.cid,
+      anime_root_path: resolved.path,
+      updated_at: new Date().toISOString(),
+    };
+
+    await storage.saveUserConfig(updatedConfig);
+
+    const sampleDir = resolved.path === "/" ? "/[作品名]/Season 1/" : `${resolved.path}/[作品名]/Season 1/`;
+
+    await tg.sendMessage(
+      chatId,
+      `🎉 *动漫默认保存目录设置成功！*\n\n` +
+        `📁 *保存路径*：\`${resolved.path}\`\n` +
+        `🔢 *目录 CID*：\`${resolved.cid}\`\n\n` +
+        `📺 以后所有动漫下载将自动保存在：\n\`${sampleDir}\``
+    );
+  } catch (err: any) {
+    await tg.sendMessage(chatId, `❌ 设置目录失败：${err.message || String(err)}`);
   }
 }
 
@@ -231,6 +310,7 @@ async function handleDownloadCommand(
 
   const client = new U115Client(config.cookie);
   const rootCid = config.anime_root_cid || "0";
+  const rootPath = config.anime_root_path || "";
   const targetCid = await client.ensureAnimeDir(name, 1, rootCid);
 
   const magnets = results.map((r) => r.magnet);
@@ -253,12 +333,13 @@ async function handleDownloadCommand(
     // Display sample episodes/title
     const sampleTitle = results[0].rawTitle;
     const shortTitle = sampleTitle.length > 50 ? sampleTitle.slice(0, 48) + "..." : sampleTitle;
+    const savePathDisplay = rootPath ? `${rootPath}/${name}/Season 1/` : `/${name}/Season 1/`;
 
     await tg.sendMessage(
       chatId,
       `✅ *全部任务已推送到 115 网盘！*\n\n` +
         `🎬 *作品*：《${name}》\n` +
-        `📁 *保存目录*：\`/${name}/Season 1/\`\n` +
+        `📁 *保存目录*：\`${savePathDisplay}\`\n` +
         `📥 *资源模式*：${summaryType}\n` +
         `🔢 *推送数量*：${magnets.length} 个任务${detailedResultText}\n` +
         `📌 *示例发布*：\`${shortTitle}\`\n\n` +

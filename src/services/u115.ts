@@ -133,6 +133,80 @@ export class U115Client {
   }
 
   /**
+   * Retrieves subfolder list, current path string, and parent CID for directory browsing.
+   */
+  async listSubFolders(
+    cid: string
+  ): Promise<{ folders: Array<{ cid: string; name: string }>; currentPath: string; parentCid: string }> {
+    try {
+      const params = new URLSearchParams({
+        aid: "1",
+        cid: String(cid),
+        limit: "100",
+        show_dir: "1",
+      });
+
+      const res = await fetch(`${API_ENDPOINTS.U115_FILES}?${params.toString()}`, {
+        headers: this.headers,
+      });
+      const data = (await res.json()) as any;
+      const items = data.state && Array.isArray(data.data) ? data.data : [];
+
+      // Filter subfolders (items with cid that is different from current cid)
+      const folders = items
+        .filter((it: any) => it.cid && String(it.cid) !== String(cid))
+        .map((it: any) => ({
+          cid: String(it.cid),
+          name: String(it.n),
+        }));
+
+      // Calculate path from breadcrumbs
+      const pathArr = Array.isArray(data.path) ? data.path : [];
+      const pathSegments = pathArr
+        .map((p: any) => (p.name === "根目录" ? "" : p.name))
+        .filter(Boolean);
+      const currentPath = pathSegments.length > 0 ? `/${pathSegments.join("/")}` : "/";
+
+      // Calculate parent CID
+      let parentCid = "0";
+      if (pathArr.length >= 2) {
+        parentCid = String(pathArr[pathArr.length - 2].cid);
+      }
+
+      return { folders, currentPath, parentCid };
+    } catch (err) {
+      console.error(`[115 listSubFolders] Error listing subfolders for CID ${cid}:`, err);
+      return { folders: [], currentPath: "/", parentCid: "0" };
+    }
+  }
+
+  /**
+   * Resolves a multi-level path string (e.g. "/影视/动漫" or "动漫") into a target 115 CID.
+   * Recursively traverses / creates folders as needed.
+   */
+  async resolvePathToCid(
+    pathStr: string,
+    baseCid: string = "0"
+  ): Promise<{ cid: string; path: string }> {
+    const cleanPath = pathStr.replace(/^[\\\/]+|[\\\/]+$/g, "").trim();
+    if (!cleanPath) {
+      return { cid: "0", path: "/" };
+    }
+
+    const segments = cleanPath.split(/[\\\/]+/).map((s) => s.trim()).filter(Boolean);
+    let currentCid = baseCid;
+
+    for (const seg of segments) {
+      currentCid = await this.mkdir(currentCid, seg);
+    }
+
+    return {
+      cid: currentCid,
+      path: `/${segments.join("/")}`,
+    };
+  }
+
+  /**
    * Lists files and folders inside a given directory CID.
    */
   async listFiles(cid: string): Promise<any[]> {
