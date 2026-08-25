@@ -8,6 +8,10 @@ export class StorageService {
     this.kv = kv;
   }
 
+  getKv(): KVNamespace {
+    return this.kv;
+  }
+
   /**
    * Retrieves the saved 115 user configuration from KV.
    */

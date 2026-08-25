@@ -34,3 +34,16 @@ export interface AnimeProvider {
   readonly displayName: string;
   search(animeName: string, subgroup?: string): Promise<AnimeRelease[]>;
 }
+
+export interface BangumiAnimeMeta {
+  subjectId: number;
+  name: string; // Japanese original title (e.g. 葬送のフリーレン)
+  nameCn: string; // Official Chinese title (e.g. 葬送的芙莉莲)
+  officialTitle: string; // Priority: nameCn || name
+  season: number; // Real season number (1, 2, 3...)
+  airDate?: string; // e.g. "2023-09-29"
+  year?: string; // e.g. "2023"
+  totalEps?: number; // Total episodes (e.g. 28)
+  summary?: string;
+  score?: number;
+}

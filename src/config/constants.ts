@@ -23,6 +23,11 @@ export const API_ENDPOINTS = {
   // DMHY RSS API
   DMHY_RSS: "https://share.dmhy.org/topics/rss/rss.xml",
 
+  // Bangumi (bgm.tv) APIs
+  BANGUMI_API_BASE: "https://api.bgm.tv/v0",
+  BANGUMI_SEARCH: "https://api.bgm.tv/v0/search/subjects",
+  BANGUMI_SUBJECTS: "https://api.bgm.tv/v0/subjects",
+
   // Telegram Bot API base
   TELEGRAM_API_BASE: "https://api.telegram.org/bot",
 } as const;

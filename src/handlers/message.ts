@@ -3,6 +3,7 @@ import { StorageService } from "../services/storage";
 import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
 import { searchAnimeResources } from "../services/aggregator";
+import { BangumiService } from "../services/bangumi";
 import { renderFolderBrowser, renderSourceSelector } from "./callback";
 
 /**
@@ -98,7 +99,7 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
     `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
     `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
-    `• \`/organize 作品名\` — 自动移动已完成离线文件并重命名为标准刮削格式\n` +
+    `• \`/organize 作品名\` — 自动移动已完成离线文件并按 Bangumi 标准重命名\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
     `• \`/source\` 或 \`/source auto\`\n` +
@@ -107,7 +108,7 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/organize 猫与龙\`\n` +
     `• \`败犬女主太多了\`\n\n` +
     `✨ *特性说明：*\n` +
-    `支持蜜柑计划 (Mikan) + 动漫花园 (DMHY) 智能多源聚合，资源下载后自动归档并规范重命名，电视端挂载即可直接秒播！`;
+    `深度集成 Bangumi (bgm.tv) 元数据库，自动识别官方中文译名与真实季度 (Season N)；结合蜜柑计划与动漫花园多源聚合，电视端海报墙秒级识别！`;
 
   await tg.sendMessage(chatId, helpText);
 }
@@ -176,15 +177,14 @@ async function handleStatusCommand(
       dmhy: "🌸 仅动漫花园 (DMHY)",
     };
 
-    const sourceLabel = sourceMap[currentSource] || sourceMap.auto;
-
     await tg.sendMessage(
       chatId,
       `✅ *115 状态正常*\n` +
         `👤 账号: *${info.user_name}*\n` +
         `🕒 授权更新时间: ${updatedDate}\n` +
         `📁 动漫默认保存目录: \`${currentPath}\` (CID: \`${currentCid}\`)\n` +
-        `🌐 数据源策略: *${sourceMap[currentSource]}*\n\n` +
+        `🌐 数据源策略: *${sourceMap[currentSource]}*\n` +
+        `📚 元数据引擎: *Bangumi (bgm.tv) 启用中*\n\n` +
         `💡 如需修改存储位置或数据源，请点击下方按钮：`,
       {
         parse_mode: "Markdown",
@@ -328,7 +328,7 @@ async function handleOrganizeCommand(
 
   await tg.sendMessage(
     chatId,
-    `🔄 正在扫描并整理《*${name}*》Season ${season} 的离线下载文件与目录层级...`
+    `🔄 正在通过 Bangumi 校验并整理《*${name}*》的离线下载文件与目录...`
   );
 
   const client = new U115Client(config.cookie);
@@ -343,10 +343,12 @@ async function handleOrganizeCommand(
 
     await tg.sendMessage(
       chatId,
-      `✨ *《${name}》Season ${season} 文件整理完成！*\n\n` +
+      `✨ *《${res.officialTitle}》Season ${res.season} 文件整理完成！*\n\n` +
+        `📚 *官方译名*：${res.officialTitle}\n` +
+        `🔢 *判定季度*：Season ${res.season}\n` +
         `📦 *提取移动文件数*：${res.moved} 个\n` +
         `🏷️ *规范重命名文件数*：${res.renamed} 个${sampleText}\n\n` +
-        `📺 目录已保持扁平化规范，电视端挂载（Infuse / Emby / Kodi）即可秒识别！`
+        `📺 目录已保持扁平化规范，电视端挂载（Infuse / Emby / Kodi）即可秒级刮削海报墙！`
     );
   } catch (err: any) {
     await tg.sendMessage(chatId, `❌ 整理文件失败：${err.message || String(err)}`);
@@ -369,6 +371,25 @@ async function handleDownloadCommand(
   const groupTip = group ? ` (字幕组: *${group}*)` : "";
   await tg.sendMessage(chatId, `🔍 正在检索《*${name}*》${groupTip}...`);
 
+  // 1. Resolve official metadata & Season via Bangumi
+  let officialName = name;
+  let realSeason = 1;
+  let bgmInfoText = "";
+
+  try {
+    const bgmMeta = await BangumiService.matchAnime(name, storage.getKv());
+    if (bgmMeta) {
+      officialName = bgmMeta.officialTitle;
+      realSeason = bgmMeta.season;
+      const yearText = bgmMeta.year ? ` (${bgmMeta.year})` : "";
+      const epsText = bgmMeta.totalEps ? `，全 ${bgmMeta.totalEps} 集` : "";
+      bgmInfoText = `\n🏷️ *Bangumi 识别*：《${officialName}》Season ${realSeason}${yearText}${epsText}`;
+    }
+  } catch (err) {
+    console.warn("[Bangumi] Match failed in handleDownloadCommand:", err);
+  }
+
+  // 2. Search anime resources across Mikan & DMHY
   const searchResult = await searchAnimeResources({
     name,
     subgroup: group,
@@ -394,7 +415,7 @@ async function handleDownloadCommand(
   const client = new U115Client(config.cookie);
   const rootCid = config.anime_root_cid || "0";
   const rootPath = config.anime_root_path || "";
-  const targetCid = await client.ensureAnimeDir(name, 1, rootCid);
+  const targetCid = await client.ensureAnimeDir(officialName, realSeason, rootCid);
 
   const magnets = results.map((r) => r.magnet);
   const pushRes = await client.addOfflineTasks(magnets, targetCid);
@@ -416,25 +437,27 @@ async function handleDownloadCommand(
     // Display sample episodes/title
     const sampleTitle = results[0].rawTitle;
     const shortTitle = sampleTitle.length > 50 ? sampleTitle.slice(0, 48) + "..." : sampleTitle;
-    const savePathDisplay = rootPath ? `${rootPath}/${name}/Season 1/` : `/${name}/Season 1/`;
+    const savePathDisplay = rootPath
+      ? `${rootPath}/${officialName}/Season ${realSeason}/`
+      : `/${officialName}/Season ${realSeason}/`;
 
     await tg.sendMessage(
       chatId,
       `✅ *全部任务已推送到 115 网盘！*\n\n` +
-        `🎬 *作品*：《${name}》\n` +
-        `🌐 *数据来源*：${sourceUsed}\n` +
+        `🎬 *作品*：《${officialName}》\n` +
+        `🌐 *数据来源*：${sourceUsed}${bgmInfoText}\n` +
         `📁 *保存目录*：\`${savePathDisplay}\`\n` +
         `📥 *资源模式*：${summaryType}\n` +
         `🔢 *推送数量*：${magnets.length} 个任务${sizeText}${detailedResultText}\n` +
         `📌 *示例发布*：\`${shortTitle}\`\n\n` +
-        `💡 *提示*：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n\`/organize ${name}\`\n\n` +
+        `💡 *提示*：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n\`/organize ${officialName}\`\n\n` +
         `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`
     );
 
     // Auto-attempt organizing completed cloud cache downloads in the background
     try {
       await new Promise((resolve) => setTimeout(resolve, 2500));
-      await client.organizeSeasonDir(name, 1, targetCid, rootCid);
+      await client.organizeSeasonDir(name, realSeason, targetCid, rootCid, officialName);
     } catch {
       // Background auto-organize failure is non-blocking
     }

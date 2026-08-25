@@ -12,6 +12,7 @@ import {
   U115UserInfo,
 } from "../types";
 import { parseTitle } from "../utils/parser";
+import { BangumiService } from "./bangumi";
 
 export class U115Client {
   private cookie: string;
@@ -441,18 +442,37 @@ export class U115Client {
 
   /**
    * Organizes and standardizes media files inside `/[Anime Name]/Season [N]/`:
-   * 1. Collects completed task files matching anime name into target Season folder.
-   * 2. Flattens nested episode subfolders inside Season folder.
-   * 3. Renames all media files to standard TV naming: `[AnimeName] S01E[XX].[ext]`.
+   * 1. Matches official title and real season number with Bangumi.
+   * 2. Collects completed task files matching anime name into target Season folder.
+   * 3. Flattens nested episode subfolders inside Season folder.
+   * 4. Renames all media files to standard TV naming: `[OfficialAnimeName] S[0N]E[0N].[ext]`.
    */
   async organizeSeasonDir(
     animeName: string,
     season: number = 1,
     targetCid?: string,
-    rootCid: string = "0"
-  ): Promise<{ moved: number; renamed: number; sampleNames: string[] }> {
-    const seasonCid = targetCid || (await this.ensureAnimeDir(animeName, season, rootCid));
-    const sStr = String(season).padStart(2, "0");
+    rootCid: string = "0",
+    explicitOfficialName?: string
+  ): Promise<{ moved: number; renamed: number; sampleNames: string[]; officialTitle: string; season: number }> {
+    let officialTitle = explicitOfficialName || animeName;
+    let resolvedSeason = season;
+
+    if (!explicitOfficialName) {
+      try {
+        const bgmMeta = await BangumiService.matchAnime(animeName);
+        if (bgmMeta) {
+          officialTitle = bgmMeta.officialTitle;
+          if (season === 1 && bgmMeta.season > 1) {
+            resolvedSeason = bgmMeta.season;
+          }
+        }
+      } catch {
+        // Fallback to original animeName
+      }
+    }
+
+    const seasonCid = targetCid || (await this.ensureAnimeDir(officialTitle, resolvedSeason, rootCid));
+    const sStr = String(resolvedSeason).padStart(2, "0");
     let movedCount = 0;
     let renamedCount = 0;
     const sampleNames: string[] = [];
@@ -517,7 +537,7 @@ export class U115Client {
       if (parsed.episodes.length > 0) {
         const epNum = parsed.episodes[0];
         const epStr = String(epNum).padStart(2, "0");
-        const standardName = `${animeName} S${sStr}E${epStr}${ext}`;
+        const standardName = `${officialTitle} S${sStr}E${epStr}${ext}`;
 
         if (oldName !== standardName) {
           const success = await this.renameFile(String(file.fid), standardName);
@@ -533,6 +553,12 @@ export class U115Client {
       }
     }
 
-    return { moved: movedCount, renamed: renamedCount, sampleNames };
+    return {
+      moved: movedCount,
+      renamed: renamedCount,
+      sampleNames,
+      officialTitle,
+      season: resolvedSeason,
+    };
   }
 }
