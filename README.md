@@ -131,6 +131,7 @@ curl -F "url=https://115-anime-telegram-bot.<your-subdomain>.workers.dev" \
 | `/setpath [路径]` | 交互式按钮浏览目录或直接指定默认存储路径 | `/setpath /影视/动漫` |
 | `/dl <作品名> [字幕组]` | 搜索动漫并推送离线任务至 `/[作品名]/Season 1/` | `/dl 葬送的芙莉莲 喵萌奶茶屋` |
 | `/organize <作品名>` | 扫描已完成离线任务，自动展平子目录并按 Emby/Infuse 规范重命名 | `/organize 猫与龙` |
+| `/delete <作品名>` | 清除指定番剧在 115 的目录及相关离线下载任务 | `/delete 猫与龙` |
 | `<作品名> [字幕组]` | 直接发送动漫名即可快速触发检索与下载 | `败犬女主太多了` |
 | `/help` 或 `/start` | 查看帮助说明与可用指令列表 | `/help` |
 

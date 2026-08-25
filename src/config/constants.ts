@@ -13,6 +13,7 @@ export const API_ENDPOINTS = {
   U115_FILES_EDIT: "https://webapi.115.com/files/edit",
   U115_FILES_DELETE: "https://webapi.115.com/rb/delete",
   U115_OFFLINE_ADD: "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
+  U115_OFFLINE_DEL: "https://115.com/web/lixian/?ct=lixian&ac=task_del",
   U115_OFFLINE_TASKS: "https://115.com/web/lixian/?ct=lixian&ac=task_lists",
 
   // Mikan Project (蜜柑计划) RSS APIs

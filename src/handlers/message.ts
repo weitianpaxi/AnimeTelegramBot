@@ -56,6 +56,17 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
     return;
   }
 
+  // Command: /delete or /rm <name>
+  if (text.startsWith("/delete") || text.startsWith("/rm")) {
+    const raw = text.replace(/^\/(delete|rm)\s*/, "").trim();
+    if (!raw) {
+      await tg.sendMessage(chatId, "💡 请输入要删除的动漫名称，例如：`/delete 猫与龙`");
+      return;
+    }
+    await handleDeleteCommand(tg, storage, chatId, raw);
+    return;
+  }
+
   // Command: /organize or /rename or /clean <name> [season]
   if (
     text.startsWith("/organize") ||
@@ -100,12 +111,14 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
     `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
     `• \`/organize 作品名\` — 自动移动已完成离线文件并按 Bangumi 标准重命名\n` +
+    `• \`/delete 作品名\` — 从 115 中删除指定番剧目录并移除离线任务\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
-    `• \`/source\` 或 \`/source auto\`\n` +
+    `• \`/source auto\`\n` +
     `• \`/setpath /影视/动漫\`\n` +
     `• \`/dl 葬送的芙莉莲 喵萌奶茶屋\`\n` +
     `• \`/organize 猫与龙\`\n` +
+    `• \`/delete 猫与龙\`\n` +
     `• \`败犬女主太多了\`\n\n` +
     `✨ *特性说明：*\n` +
     `深度集成 Bangumi (bgm.tv) 元数据库，自动识别官方中文译名与真实季度 (Season N)；结合蜜柑计划与动漫花园多源聚合，电视端海报墙秒级识别！`;
@@ -313,6 +326,37 @@ async function handleSetPathCommand(
   }
 }
 
+async function handleDeleteCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  name: string
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  await tg.sendMessage(chatId, `🗑️ 正在从 115 网盘中查找并清理《*${name}*》的目录与离线任务...`);
+
+  const client = new U115Client(config.cookie);
+  const rootCid = config.anime_root_cid || "0";
+
+  try {
+    const res = await client.deleteAnimeAndTasks(name, rootCid);
+    await tg.sendMessage(
+      chatId,
+      `🗑️ *《${res.officialTitle}》清理完成！*\n\n` +
+        `📁 *网盘目录*：${res.deletedFolder ? "✅ 已删除并移至回收站" : "未找到对应文件夹"}\n` +
+        `📥 *离线任务*：清理了 ${res.deletedTasksCount} 个离线任务\n\n` +
+        `115 网盘空间已释放。`
+    );
+  } catch (err: any) {
+    await tg.sendMessage(chatId, `❌ 删除失败：${err.message || String(err)}`);
+  }
+}
+
 async function handleOrganizeCommand(
   tg: TelegramService,
   storage: StorageService,
@@ -451,7 +495,20 @@ async function handleDownloadCommand(
         `🔢 *推送数量*：${magnets.length} 个任务${sizeText}${detailedResultText}\n` +
         `📌 *示例发布*：\`${shortTitle}\`\n\n` +
         `💡 *提示*：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n\`/organize ${officialName}\`\n\n` +
-        `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`
+        `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`,
+      {
+        parse_mode: "Markdown",
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "🗑️ 撤销/删除此任务与文件夹",
+                callback_data: `ask_delete:${targetCid}:${officialName}`,
+              },
+            ],
+          ],
+        },
+      }
     );
 
     // Auto-attempt organizing completed cloud cache downloads in the background

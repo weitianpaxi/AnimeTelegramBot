@@ -425,6 +425,95 @@ export class U115Client {
   }
 
   /**
+   * Deletes offline tasks by their info_hashes.
+   */
+  async deleteOfflineTasks(hashes: string[], deleteFilesFlag: boolean = true): Promise<boolean> {
+    if (hashes.length === 0) return true;
+    try {
+      const body = new URLSearchParams();
+      hashes.forEach((h, idx) => {
+        body.append(`hash[${idx}]`, h);
+      });
+      body.append("flag", deleteFilesFlag ? "1" : "0");
+
+      const res = await fetch(API_ENDPOINTS.U115_OFFLINE_DEL, {
+        method: "POST",
+        headers: {
+          ...this.headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+      });
+      const data: any = await res.json();
+      return !!data.state;
+    } catch (err) {
+      console.error("[115 deleteOfflineTasks] Error:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Deletes an anime directory and all its offline download tasks from 115.
+   */
+  async deleteAnimeAndTasks(
+    animeName: string,
+    rootCid: string = "0",
+    explicitCid?: string
+  ): Promise<{ deletedFolder: boolean; deletedTasksCount: number; officialTitle: string }> {
+    let officialTitle = animeName;
+    try {
+      const bgmMeta = await BangumiService.matchAnime(animeName);
+      if (bgmMeta) {
+        officialTitle = bgmMeta.officialTitle;
+      }
+    } catch {}
+
+    // 1. Delete matching offline tasks
+    const tasks = await this.getOfflineTasks();
+    const matchingTasks = tasks.filter(
+      (t) =>
+        t.name.toLowerCase().includes(animeName.toLowerCase()) ||
+        animeName.toLowerCase().includes(t.name.toLowerCase()) ||
+        (officialTitle && t.name.toLowerCase().includes(officialTitle.toLowerCase()))
+    );
+
+    let deletedTasksCount = 0;
+    if (matchingTasks.length > 0) {
+      const hashes = matchingTasks.map((t) => String(t.info_hash)).filter(Boolean);
+      const success = await this.deleteOfflineTasks(hashes, true);
+      if (success) {
+        deletedTasksCount = hashes.length;
+      }
+    }
+
+    // 2. Locate and delete anime directory under rootCid
+    let folderCidToDelete = explicitCid;
+    if (!folderCidToDelete) {
+      const rootItems = await this.listFiles(rootCid);
+      const targetFolder = rootItems.find(
+        (it: any) =>
+          it.cid &&
+          (it.n === animeName || it.n === officialTitle || it.n.toLowerCase().includes(animeName.toLowerCase()))
+      );
+      if (targetFolder) {
+        folderCidToDelete = String(targetFolder.cid);
+      }
+    }
+
+    let deletedFolder = false;
+    if (folderCidToDelete && folderCidToDelete !== "0") {
+      deletedFolder = await this.deleteFiles([folderCidToDelete]);
+      console.log(`[115 DeleteAnime] Deleted folder CID: ${folderCidToDelete} (result: ${deletedFolder})`);
+    }
+
+    return {
+      deletedFolder,
+      deletedTasksCount,
+      officialTitle,
+    };
+  }
+
+  /**
    * Gets list of all offline tasks.
    */
   async getOfflineTasks(): Promise<any[]> {
