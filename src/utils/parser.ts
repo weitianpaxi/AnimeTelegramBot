@@ -1,6 +1,20 @@
 import { ParsedTitleInfo } from "../types/anime";
 
 /**
+ * Formats byte size into human readable string (e.g. 500 MB, 1.4 GB).
+ */
+export function formatBytes(bytes?: number): string {
+  if (!bytes || isNaN(bytes) || bytes <= 0) return "";
+  const kb = bytes / 1024;
+  const mb = kb / 1024;
+  if (mb < 1024) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+/**
  * Unescapes common HTML entities in XML RSS feeds.
  */
 export function cleanXmlString(str: string): string {

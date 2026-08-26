@@ -6,11 +6,14 @@ import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
 import { searchAnimeResources } from "../services/aggregator";
 import { BangumiService } from "../services/bangumi";
+import { ReleaseClusterService } from "../services/cluster";
+import { SearchSessionService } from "../services/searchSession";
 import {
   renderFolderBrowser,
   renderSourceSelector,
   renderSubscriptionList,
 } from "./callback";
+import { renderClusterSelectionCard } from "./card";
 
 /**
  * Handles incoming text messages and commands from Telegram.
@@ -60,6 +63,17 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
   if (text === "/setpath" || text === "/folder" || text.startsWith("/setpath ") || text.startsWith("/folder ")) {
     const rawPath = text.replace(/^\/(setpath|folder)\s*/, "").trim();
     await handleSetPathCommand(tg, storage, chatId, rawPath);
+    return;
+  }
+
+  // Command: /search <作品名> (Interactive multi-version selector)
+  if (text.startsWith("/search ") || text === "/search") {
+    const raw = text.replace(/^\/search\s*/, "").trim();
+    if (!raw) {
+      await tg.sendMessage(chatId, "💡 请输入要搜索的动漫名称，例如：`/search 葬送的芙莉莲`");
+      return;
+    }
+    await handleSearchCommand(tg, storage, chatId, raw);
     return;
   }
 
@@ -147,28 +161,28 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
 async function sendHelpMessage(tg: TelegramService, chatId: number | string): Promise<void> {
   const helpText =
-    `🎬 *115 动漫自动归档下载机器人 (v1.2)*\n\n` +
+    `🎬 *115 动漫自动归档下载机器人 (v1.3)*\n\n` +
     `📖 *支持的指令：*\n` +
-    `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
-    `• \`/status\` — 检查 115 登录、保存目录与订阅状态\n` +
-    `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
-    `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
+    `• \`/search 作品名\` — 搜索动漫并交互式选择不同字幕组/画质/版本\n` +
+    `• \`/dl 作品名 [字幕组]\` — 直接下载或智能弹出多版本交互选择卡片\n` +
     `• \`/sub 作品名 [字幕组]\` — 订阅新番，开启每 12 小时自动追更\n` +
     `• \`/unsub 作品名\` — 取消指定新番的自动追更订阅\n` +
     `• \`/subs\` — 查看当前所有追更列表及进度\n` +
     `• \`/checksub\` — 立即手动触发一次全量追更巡检\n` +
-    `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
     `• \`/organize 作品名\` — 自动移动已完成离线文件并按 Bangumi 标准重命名\n` +
     `• \`/delete 作品名\` — 从 115 中删除指定番剧目录并移除离线任务\n` +
+    `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
+    `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
+    `• \`/status\` — 检查 115 登录、保存目录与订阅状态\n` +
+    `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
-    `• \`/sub 葬送的芙莉莲 喵萌奶茶屋\`\n` +
-    `• \`/subs\`\n` +
-    `• \`/checksub\`\n` +
+    `• \`/search 葬送的芙莉莲\` (选字幕组/清晰度/选集)\n` +
     `• \`/dl 猫与龙 LoliHouse\`\n` +
-    `• \`败犬女主太多了\`\n\n` +
+    `• \`/sub 败犬女主太多了\`\n` +
+    `• \`/subs\`\n\n` +
     `✨ *特性说明：*\n` +
-    `深度集成 Bangumi 元数据与蜜柑/花园多源聚合，支持 Cloudflare Workers Cron 每 12 小时自动追更新集，推送到 115 自动规范刮削并通知！`;
+    `支持多字幕组与清晰度智能聚类选择、单集自选下载、Bangumi 官方元数据与 12 小时云端定时自动追更！`;
 
   await tg.sendMessage(chatId, helpText);
 }
@@ -384,6 +398,62 @@ async function handleSetPathCommand(
   }
 }
 
+async function handleSearchCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  name: string
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  await tg.sendMessage(chatId, `🔍 正在检索《*${name}*》的全部发布版本与字幕组...`);
+
+  let officialName = name;
+  let season = 1;
+
+  try {
+    const meta = await BangumiService.matchAnime(name, storage.getKv());
+    if (meta) {
+      officialName = meta.officialTitle;
+      season = meta.season;
+    }
+  } catch {}
+
+  const searchRes = await searchAnimeResources({
+    name,
+    source: config.preferred_source || "auto",
+  });
+
+  if (searchRes.releases.length === 0) {
+    await tg.sendMessage(chatId, `❌ 未找到匹配《*${name}*》的有效资源，请尝试更换关键词。`);
+    return;
+  }
+
+  const clusters = ReleaseClusterService.clusterReleases(searchRes.releases);
+  if (clusters.length === 0) {
+    await tg.sendMessage(chatId, `❌ 未能解析出有效版本，请稍后重试。`);
+    return;
+  }
+
+  // Save session in KV
+  const session = await SearchSessionService.saveSession(storage.getKv(), {
+    animeName: name,
+    officialTitle: officialName,
+    season,
+    clusters,
+  });
+
+  const { text, inline_keyboard } = renderClusterSelectionCard(session);
+  await tg.sendMessage(chatId, text, {
+    parse_mode: "Markdown",
+    reply_markup: { inline_keyboard },
+  });
+}
+
 async function handleSubCommand(
   tg: TelegramService,
   storage: StorageService,
@@ -421,7 +491,7 @@ async function handleSubCommand(
     ? `${rootPath}/${officialTitle}/Season ${season}/`
     : `/${officialTitle}/Season ${season}/`;
 
-  const sub = await subService.addSubscription({
+  await subService.addSubscription({
     animeName: name,
     officialTitle,
     subgroup: subgroup || undefined,
@@ -636,6 +706,27 @@ async function handleDownloadCommand(
     return;
   }
 
+  // 3. If subgroup was NOT specified and multiple clusters exist, show interactive selection card!
+  if (!group) {
+    const clusters = ReleaseClusterService.clusterReleases(results);
+    if (clusters.length > 1) {
+      const session = await SearchSessionService.saveSession(storage.getKv(), {
+        animeName: name,
+        officialTitle: officialName,
+        season: realSeason,
+        clusters,
+      });
+
+      const { text, inline_keyboard } = renderClusterSelectionCard(session);
+      await tg.sendMessage(chatId, text, {
+        parse_mode: "Markdown",
+        reply_markup: { inline_keyboard },
+      });
+      return;
+    }
+  }
+
+  // 4. Single group or explicit subgroup: Direct Download
   const sizeText = totalSizeFormatted ? ` (约 *${totalSizeFormatted}*)` : "";
   await tg.sendMessage(
     chatId,
