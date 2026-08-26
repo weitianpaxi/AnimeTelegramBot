@@ -7,9 +7,40 @@ export function renderClusterSelectionCard(session: SearchSessionData): {
   text: string;
   inline_keyboard: InlineKeyboardButton[][];
 } {
-  const { officialTitle, season, clusters, sessionId } = session;
+  const {
+    officialTitle,
+    originalTitle,
+    season,
+    isMultiSeason,
+    year,
+    totalEps,
+    score,
+    clusters,
+    sessionId,
+  } = session;
 
-  let text = `🔍 为您找到《*${officialTitle}*》Season ${season} 以下 *${clusters.length}* 个发布版本：\n\n`;
+  // Season Display Logic
+  let seasonStr = "";
+  if (season > 1) {
+    seasonStr = ` (Season ${season})`;
+  } else if (isMultiSeason) {
+    seasonStr = ` (Season 1)`;
+  }
+
+  // Meta attributes tag
+  const metaTags: string[] = [];
+  if (year) metaTags.push(year);
+  if (totalEps) metaTags.push(`全 ${totalEps} 集`);
+  if (score) metaTags.push(`⭐️ ${score}`);
+  const metaStr = metaTags.length > 0 ? ` (${metaTags.join(" • ")})` : "";
+
+  let text = `🔍 为您找到《*${officialTitle}*》${seasonStr}${metaStr} 以下 *${clusters.length}* 个发布版本：\n`;
+
+  if (originalTitle && originalTitle.toLowerCase() !== officialTitle.toLowerCase()) {
+    text += `🇯🇵 日文原名：\`${originalTitle}\`\n`;
+  }
+  text += "\n";
+
   const keyboard: InlineKeyboardButton[][] = [];
 
   clusters.slice(0, 6).forEach((c, idx) => {

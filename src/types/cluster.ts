@@ -16,7 +16,12 @@ export interface SearchSessionData {
   sessionId: string; // e.g. "s_1787599999_xyz"
   animeName: string; // User input query
   officialTitle: string; // Bangumi official name
+  originalTitle?: string; // Japanese original title
   season: number; // Season number
+  isMultiSeason?: boolean; // Whether franchise has multiple seasons
+  year?: string;
+  totalEps?: number;
+  score?: number;
   clusters: AnimeReleaseGroupCluster[];
   createdAt: number;
 }

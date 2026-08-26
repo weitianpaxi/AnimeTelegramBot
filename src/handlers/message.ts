@@ -410,21 +410,36 @@ async function handleSearchCommand(
     return;
   }
 
-  await tg.sendMessage(chatId, `🔍 正在检索《*${name}*》的全部发布版本与字幕组...`);
+  await tg.sendMessage(chatId, `🔍 正在通过 Bangumi 检索《*${name}*》的权威元数据与发布版本...`);
 
   let officialName = name;
+  let originalTitle = "";
   let season = 1;
+  let isMultiSeason = false;
+  let year: string | undefined;
+  let totalEps: number | undefined;
+  let score: number | undefined;
 
   try {
     const meta = await BangumiService.matchAnime(name, storage.getKv());
     if (meta) {
       officialName = meta.officialTitle;
+      originalTitle = meta.name;
       season = meta.season;
+      isMultiSeason = Boolean(meta.isMultiSeason);
+      year = meta.year;
+      totalEps = meta.totalEps;
+      score = meta.score;
     }
-  } catch {}
+  } catch (err) {
+    console.warn("[Bangumi] Search meta match failed:", err);
+  }
 
+  // Cascading search with Chinese official title, Japanese original title, and raw user query
   const searchRes = await searchAnimeResources({
-    name,
+    name: officialName,
+    japaneseName: originalTitle,
+    rawQuery: name,
     source: config.preferred_source || "auto",
   });
 
@@ -439,11 +454,16 @@ async function handleSearchCommand(
     return;
   }
 
-  // Save session in KV
+  // Save session in KV with rich metadata
   const session = await SearchSessionService.saveSession(storage.getKv(), {
     animeName: name,
     officialTitle: officialName,
+    originalTitle,
     season,
+    isMultiSeason,
+    year,
+    totalEps,
+    score,
     clusters,
   });
 
@@ -673,25 +693,39 @@ async function handleDownloadCommand(
 
   // 1. Resolve official metadata & Season via Bangumi
   let officialName = name;
+  let originalTitle = "";
   let realSeason = 1;
+  let isMultiSeason = false;
+  let year: string | undefined;
+  let totalEps: number | undefined;
+  let score: number | undefined;
   let bgmInfoText = "";
 
   try {
     const bgmMeta = await BangumiService.matchAnime(name, storage.getKv());
     if (bgmMeta) {
       officialName = bgmMeta.officialTitle;
+      originalTitle = bgmMeta.name;
       realSeason = bgmMeta.season;
-      const yearText = bgmMeta.year ? ` (${bgmMeta.year})` : "";
-      const epsText = bgmMeta.totalEps ? `，全 ${bgmMeta.totalEps} 集` : "";
-      bgmInfoText = `\n🏷️ *Bangumi 识别*：《${officialName}》Season ${realSeason}${yearText}${epsText}`;
+      isMultiSeason = Boolean(bgmMeta.isMultiSeason);
+      year = bgmMeta.year;
+      totalEps = bgmMeta.totalEps;
+      score = bgmMeta.score;
+
+      const yearText = year ? ` (${year})` : "";
+      const epsText = totalEps ? `，全 ${totalEps} 集` : "";
+      const seasonDisplay = realSeason > 1 ? ` Season ${realSeason}` : isMultiSeason ? ` Season 1` : "";
+      bgmInfoText = `\n🏷️ *Bangumi 识别*：《${officialName}》${seasonDisplay}${yearText}${epsText}`;
     }
   } catch (err) {
     console.warn("[Bangumi] Match failed in handleDownloadCommand:", err);
   }
 
-  // 2. Search anime resources across Mikan & DMHY
+  // 2. Search anime resources across Mikan & DMHY with cascading terms
   const searchResult = await searchAnimeResources({
-    name,
+    name: officialName,
+    japaneseName: originalTitle,
+    rawQuery: name,
     subgroup: group,
     source: config.preferred_source || "auto",
   });
@@ -713,7 +747,12 @@ async function handleDownloadCommand(
       const session = await SearchSessionService.saveSession(storage.getKv(), {
         animeName: name,
         officialTitle: officialName,
+        originalTitle,
         season: realSeason,
+        isMultiSeason,
+        year,
+        totalEps,
+        score,
         clusters,
       });
 

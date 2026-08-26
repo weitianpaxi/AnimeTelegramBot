@@ -25,6 +25,8 @@ export interface ParsedTitleInfo {
 
 export interface SearchAnimeOptions {
   name: string;
+  japaneseName?: string;
+  rawQuery?: string;
   subgroup?: string;
   source?: SourceType;
 }
@@ -41,9 +43,11 @@ export interface BangumiAnimeMeta {
   nameCn: string; // Official Chinese title (e.g. 葬送的芙莉莲)
   officialTitle: string; // Priority: nameCn || name
   season: number; // Real season number (1, 2, 3...)
+  isMultiSeason?: boolean; // True if franchise has multiple seasons
   airDate?: string; // e.g. "2023-09-29"
   year?: string; // e.g. "2023"
   totalEps?: number; // Total episodes (e.g. 28)
+  platform?: string; // "TV" | "OVA" | "Movie" | "WEB"
   summary?: string;
   score?: number;
 }

@@ -16,6 +16,31 @@ describe("Bangumi Metadata Service", () => {
     expect(s4Res).toBe(4);
   });
 
+  it("should resolve season info with isMultiSeason flag correctly", async () => {
+    // Mock fetch relations
+    const originalFetch = global.fetch;
+    global.fetch = async (url: any) => {
+      if (String(url).includes("/subjects/999001/subjects")) {
+        return {
+          ok: true,
+          json: async () => [{ id: 999000, type: 2, relation: "前传", name: "葬送のフリーレン 第1期", name_cn: "葬送的芙莉莲" }],
+        } as any;
+      }
+      return { ok: true, json: async () => [] } as any;
+    };
+
+    try {
+      const s2Info = await BangumiService.resolveSeasonInfo(999001, "葬送のフリーレン 第2期", "葬送的芙莉莲 第二季");
+      expect(s2Info.season).toBe(2);
+      expect(s2Info.isMultiSeason).toBe(true);
+
+      const s1Standalone = await BangumiService.resolveSeasonInfo(999099, "千と千尋の神隠し", "千与千寻");
+      expect(s1Standalone.season).toBe(1);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
   it("should return null for empty search keyword", async () => {
     const res = await BangumiService.matchAnime("");
     expect(res).toBeNull();

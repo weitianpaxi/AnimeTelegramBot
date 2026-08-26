@@ -76,11 +76,12 @@ export class BangumiService {
       const officialTitle = nameCn || name || cleanKeyword;
       const date = bestSubject.date || "";
       const year = date ? date.slice(0, 4) : undefined;
-      const totalEps = bestSubject.eps || undefined;
+      const totalEps = bestSubject.eps || bestSubject.total_episodes || undefined;
       const score = bestSubject.rating?.score || undefined;
+      const platform = bestSubject.platform || undefined;
 
-      // 3. Resolve Season number
-      const season = await this.resolveSeasonNumber(bestSubject.id, name, nameCn);
+      // 3. Resolve Season number and whether it's a multi-season franchise
+      const { season, isMultiSeason } = await this.resolveSeasonInfo(bestSubject.id, name, nameCn);
 
       const meta: BangumiAnimeMeta = {
         subjectId: bestSubject.id,
@@ -88,15 +89,17 @@ export class BangumiService {
         nameCn,
         officialTitle,
         season,
+        isMultiSeason,
         airDate: date,
         year,
         totalEps,
+        platform,
         summary: bestSubject.summary || "",
         score,
       };
 
       console.log(
-        `[Bangumi] Resolved "${cleanKeyword}" -> 《${officialTitle}》 (Season ${season}, ${year || "未知年份"})`
+        `[Bangumi] Resolved "${cleanKeyword}" -> 《${officialTitle}》 (Season ${season}, ${year || "未知年份"}, MultiSeason: ${Boolean(isMultiSeason)})`
       );
 
       // 4. Save to KV Cache with 7 days TTL
@@ -115,6 +118,75 @@ export class BangumiService {
       console.error(`[Bangumi] Exception matching anime for "${cleanKeyword}":`, err);
       return null;
     }
+  }
+
+  /**
+   * Resolves the real Season number and checks if the anime has sequels/prequels.
+   */
+  static async resolveSeasonInfo(
+    subjectId: number,
+    name: string = "",
+    nameCn: string = ""
+  ): Promise<{ season: number; isMultiSeason: boolean }> {
+    const fullTitle = `${nameCn} ${name}`;
+    let season = 1;
+    let isMultiSeason = false;
+
+    // Heuristic: Check explicit season numbers in title
+    if (/第二季|第2期|第2季|Season\s*2|2nd\s*Season|\bS2\b/i.test(fullTitle)) {
+      season = 2;
+      isMultiSeason = true;
+    } else if (/第三季|第3期|第3季|Season\s*3|3rd\s*Season|\bS3\b/i.test(fullTitle)) {
+      season = 3;
+      isMultiSeason = true;
+    } else if (
+      /第四季|第4期|第4季|Season\s*4|4th\s*Season|\bS4\b|The\s*Final\s*Season|Final\s*Season|最终季/i.test(
+        fullTitle
+      )
+    ) {
+      season = 4;
+      isMultiSeason = true;
+    } else if (/第五季|第5期|第5季|Season\s*5|5th\s*Season|\bS5\b/i.test(fullTitle)) {
+      season = 5;
+      isMultiSeason = true;
+    } else if (/第六季|第6期|第6季|Season\s*6|6th\s*Season|\bS6\b/i.test(fullTitle)) {
+      season = 6;
+      isMultiSeason = true;
+    }
+
+    // Graph Relation Traversal: query relations from Bangumi API
+    try {
+      const relRes = await fetch(`${API_ENDPOINTS.BANGUMI_SUBJECTS}/${subjectId}/subjects`, {
+        headers: { "User-Agent": this.userAgent },
+      });
+
+      if (relRes.ok) {
+        const relations = (await relRes.json()) as any[];
+        if (Array.isArray(relations)) {
+          const hasPrequel = relations.some(
+            (r) => r.type === 2 && (r.relation === "前传" || r.relation === "主线故事")
+          );
+          const hasSequel = relations.some(
+            (r) => r.type === 2 && (r.relation === "续集" || r.relation === "后传")
+          );
+
+          if (hasPrequel || hasSequel || season > 1) {
+            isMultiSeason = true;
+          }
+
+          if (hasPrequel) {
+            const calculatedSeason = await this.resolveSeasonNumber(subjectId, name, nameCn);
+            if (calculatedSeason > 1) {
+              season = calculatedSeason;
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`[Bangumi] Failed to fetch relations for subject ${subjectId}:`, err);
+    }
+
+    return { season, isMultiSeason };
   }
 
   /**

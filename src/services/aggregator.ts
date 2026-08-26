@@ -1,4 +1,4 @@
-import { AnimeRelease, SourceType } from "../types";
+import { AnimeRelease, AnimeProvider, SearchAnimeOptions, SourceType } from "../types";
 import { DMHYProvider } from "./dmhy";
 import { MikanProvider, formatBytes } from "./providers/mikan";
 
@@ -13,18 +13,30 @@ export interface AggregateSearchResult {
 }
 
 /**
- * Searches anime releases across configured providers with intelligent fallback.
+ * Searches anime releases across configured providers with intelligent cascading multi-alias terms.
+ * Priority order of search terms:
+ * 1. Chinese Official Title (name)
+ * 2. Japanese Original Title (japaneseName)
+ * 3. User Raw Input (rawQuery)
  */
-export async function searchAnimeResources(options: {
-  name: string;
-  subgroup?: string;
-  source?: SourceType;
-}): Promise<AggregateSearchResult> {
-  const { name, subgroup = "", source = "auto" } = options;
+export async function searchAnimeResources(
+  options: SearchAnimeOptions
+): Promise<AggregateSearchResult> {
+  const { name, japaneseName, rawQuery, subgroup = "", source = "auto" } = options;
+
+  // Build ordered, deduplicated list of search keywords
+  const searchTerms: string[] = [];
+  if (name && name.trim()) searchTerms.push(name.trim());
+  if (japaneseName && japaneseName.trim() && !searchTerms.includes(japaneseName.trim())) {
+    searchTerms.push(japaneseName.trim());
+  }
+  if (rawQuery && rawQuery.trim() && !searchTerms.includes(rawQuery.trim())) {
+    searchTerms.push(rawQuery.trim());
+  }
 
   // 1. Explicitly requested Mikan
   if (source === "mikan") {
-    const releases = await mikanProvider.search(name, subgroup);
+    const releases = await queryProviderWithTerms(mikanProvider, searchTerms, subgroup);
     return {
       releases,
       sourceUsed: mikanProvider.displayName,
@@ -35,7 +47,7 @@ export async function searchAnimeResources(options: {
 
   // 2. Explicitly requested DMHY
   if (source === "dmhy") {
-    const releases = await dmhyProvider.search(name, subgroup);
+    const releases = await queryProviderWithTerms(dmhyProvider, searchTerms, subgroup);
     return {
       releases,
       sourceUsed: dmhyProvider.displayName,
@@ -44,12 +56,12 @@ export async function searchAnimeResources(options: {
     };
   }
 
-  // 3. Auto aggregation: Try Mikan first, fallback to DMHY
-  console.log(`[Aggregator] Auto mode: Trying primary source Mikan for "${name}"...`);
-  const mikanReleases = await mikanProvider.search(name, subgroup);
+  // 3. Auto aggregation: Try Mikan first, fallback to DMHY if no results
+  console.log(`[Aggregator] Auto mode: Searching Mikan with terms: [${searchTerms.join(", ")}]...`);
+  const mikanReleases = await queryProviderWithTerms(mikanProvider, searchTerms, subgroup);
 
   if (mikanReleases.length > 0) {
-    console.log(`[Aggregator] Mikan found ${mikanReleases.length} releases.`);
+    console.log(`[Aggregator] Mikan found ${mikanReleases.length} releases across keywords.`);
     return {
       releases: mikanReleases,
       sourceUsed: mikanProvider.displayName,
@@ -58,8 +70,8 @@ export async function searchAnimeResources(options: {
     };
   }
 
-  console.log(`[Aggregator] Mikan found 0 releases. Falling back to DMHY for "${name}"...`);
-  const dmhyReleases = await dmhyProvider.search(name, subgroup);
+  console.log(`[Aggregator] Mikan found 0 releases. Falling back to DMHY with terms: [${searchTerms.join(", ")}]...`);
+  const dmhyReleases = await queryProviderWithTerms(dmhyProvider, searchTerms, subgroup);
 
   return {
     releases: dmhyReleases,
@@ -67,6 +79,38 @@ export async function searchAnimeResources(options: {
     sourceKey: "dmhy",
     totalSizeFormatted: calculateTotalSize(dmhyReleases),
   };
+}
+
+/**
+ * Queries a provider with cascading search terms and merges/deduplicates results.
+ */
+async function queryProviderWithTerms(
+  provider: AnimeProvider,
+  terms: string[],
+  subgroup: string
+): Promise<AnimeRelease[]> {
+  const mergedMap = new Map<string, AnimeRelease>();
+
+  for (const term of terms) {
+    try {
+      const results = await provider.search(term, subgroup);
+      for (const item of results) {
+        // Deduplicate by magnet
+        const key = item.magnet.toLowerCase();
+        if (!mergedMap.has(key)) {
+          mergedMap.set(key, item);
+        }
+      }
+      // If primary Chinese term returned sufficient results, avoid unnecessary network calls
+      if (mergedMap.size >= 5) {
+        break;
+      }
+    } catch (err) {
+      console.warn(`[Aggregator] Search error on ${provider.name} for term "${term}":`, err);
+    }
+  }
+
+  return Array.from(mergedMap.values());
 }
 
 function calculateTotalSize(releases: AnimeRelease[]): string | undefined {
