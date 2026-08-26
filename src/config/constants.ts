@@ -35,6 +35,7 @@ export const API_ENDPOINTS = {
 
 export const KV_KEYS = {
   CONFIG: "config",
+  SUBSCRIPTIONS: "anime_subscriptions",
   LOGIN_SESSION_PREFIX: "login_session:",
   DEFAULT_SESSION_TTL: 300, // 5 minutes
 } as const;

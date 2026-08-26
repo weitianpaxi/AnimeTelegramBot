@@ -1,6 +1,7 @@
 import { Env, TelegramUpdate } from "./types";
 import { handleMessage } from "./handlers/message";
 import { handleCallback } from "./handlers/callback";
+import { SubscriptionScheduler } from "./services/scheduler";
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -10,6 +11,7 @@ export default {
         JSON.stringify({
           status: "online",
           service: "115 Anime Telegram Bot",
+          version: "1.2.0",
           timestamp: new Date().toISOString(),
         }),
         {
@@ -43,4 +45,13 @@ export default {
       return new Response(`Error: ${err.message || String(err)}`, { status: 500 });
     }
   },
+
+  /**
+   * Cloudflare Workers Cron Trigger Handler (runs every 12 hours)
+   */
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    console.log(`[Cron] Scheduled trigger fired at ${new Date().toISOString()} (cron: ${event.cron})`);
+    ctx.waitUntil(SubscriptionScheduler.runCheck(env));
+  },
 };
+

@@ -8,3 +8,6 @@ kv_namespaces = [
 
 [vars]
 TG_ADMIN_ID = "YOUR_TELEGRAM_USER_ID"
+
+[triggers]
+crons = ["0 4,16 * * *"] # 每天两次（UTC 04:00 与 16:00，即北京时间 12:00 与 24:00）自动唤醒巡检追更

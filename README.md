@@ -130,6 +130,10 @@ curl -F "url=https://115-anime-telegram-bot.<your-subdomain>.workers.dev" \
 | `/source [源]` | 配置动漫数据源（智能多源聚合 / 蜜柑计划 / 动漫花园） | `/source auto` |
 | `/setpath [路径]` | 交互式按钮浏览目录或直接指定默认存储路径 | `/setpath /影视/动漫` |
 | `/dl <作品名> [字幕组]` | 搜索动漫并推送离线任务至 `/[作品名]/Season 1/` | `/dl 葬送的芙莉莲 喵萌奶茶屋` |
+| `/sub <作品名> [字幕组]` | 订阅新番，开启每 12 小时云端自动追更巡检 | `/sub 葬送的芙莉莲 喵萌奶茶屋` |
+| `/unsub <作品名>` | 取消指定番剧的自动追更订阅 | `/unsub 葬送的芙莉莲` |
+| `/subs` 或 `/sublist` | 查看当前正在追更的所有番剧列表及进度 | `/subs` |
+| `/checksub` | 立即手动触发一次全量追更巡检 | `/checksub` |
 | `/organize <作品名>` | 扫描已完成离线任务，自动展平子目录并按 Emby/Infuse 规范重命名 | `/organize 猫与龙` |
 | `/delete <作品名>` | 清除指定番剧在 115 的目录及相关离线下载任务 | `/delete 猫与龙` |
 | `<作品名> [字幕组]` | 直接发送动漫名即可快速触发检索与下载 | `败犬女主太多了` |
@@ -155,5 +159,5 @@ npm run dev
 ## 🗺️ 后续迭代路线图
 
 - [x] **v1.1**: 接入 Mikan Project (蜜柑计划) 结构化 RSS 与智能多源聚合引擎。
-- [ ] **v1.2**: 基于 Cloudflare Workers Cron Triggers 的新番自动定时追更机制。
+- [x] **v1.2**: 基于 Cloudflare Workers Cron Triggers 的新番自动定时追更与主动通知机制（每天 2 次）。
 - [ ] **v1.3**: 检索多字幕组/清晰度时的 Telegram 内联卡片交互式选择。

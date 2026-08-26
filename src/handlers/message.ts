@@ -1,10 +1,16 @@
 import { Env, SourceType, TelegramMessage, UserConfig } from "../types";
 import { StorageService } from "../services/storage";
+import { SubscriptionService } from "../services/subscription";
+import { SubscriptionScheduler } from "../services/scheduler";
 import { TelegramService } from "../services/telegram";
 import { U115Client } from "../services/u115";
 import { searchAnimeResources } from "../services/aggregator";
 import { BangumiService } from "../services/bangumi";
-import { renderFolderBrowser, renderSourceSelector } from "./callback";
+import {
+  renderFolderBrowser,
+  renderSourceSelector,
+  renderSubscriptionList,
+} from "./callback";
 
 /**
  * Handles incoming text messages and commands from Telegram.
@@ -12,6 +18,7 @@ import { renderFolderBrowser, renderSourceSelector } from "./callback";
 export async function handleMessage(message: TelegramMessage, env: Env): Promise<void> {
   const tg = new TelegramService(env.TG_BOT_TOKEN);
   const storage = new StorageService(env.CONFIG_KV);
+  const subService = new SubscriptionService(env.CONFIG_KV);
   const chatId = message.chat.id;
   const userId = message.from ? String(message.from.id) : "";
   const text = (message.text || message.caption || "").trim();
@@ -38,7 +45,7 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
   // Command: /status
   if (text === "/status") {
-    await handleStatusCommand(tg, storage, chatId);
+    await handleStatusCommand(tg, storage, subService, chatId);
     return;
   }
 
@@ -56,6 +63,43 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
     return;
   }
 
+  // Command: /sub <作品名> [字幕组]
+  if (text.startsWith("/sub ") || text.startsWith("/subscribe ")) {
+    const raw = text.replace(/^\/(sub|subscribe)\s+/, "").trim();
+    if (!raw) {
+      await tg.sendMessage(chatId, "💡 请输入要订阅追更的动漫名称，例如：`/sub 葬送的芙莉莲 喵萌奶茶屋`");
+      return;
+    }
+    const parts = raw.split(/\s+/);
+    const animeName = parts[0];
+    const subgroup = parts.slice(1).join(" ");
+    await handleSubCommand(tg, storage, subService, chatId, animeName, subgroup);
+    return;
+  }
+
+  // Command: /unsub <作品名>
+  if (text.startsWith("/unsub ") || text.startsWith("/unsubscribe ")) {
+    const raw = text.replace(/^\/(unsub|unsubscribe)\s+/, "").trim();
+    if (!raw) {
+      await tg.sendMessage(chatId, "💡 请输入要取消订阅的动漫名称，例如：`/unsub 葬送的芙莉莲`");
+      return;
+    }
+    await handleUnsubCommand(tg, subService, chatId, raw);
+    return;
+  }
+
+  // Command: /subs or /sublist
+  if (text === "/subs" || text === "/sublist" || text === "/sub") {
+    await handleSubsCommand(tg, subService, chatId);
+    return;
+  }
+
+  // Command: /checksub or /check
+  if (text === "/checksub" || text === "/check") {
+    await handleCheckSubCommand(tg, env, chatId);
+    return;
+  }
+
   // Command: /delete or /rm <name>
   if (text.startsWith("/delete") || text.startsWith("/rm")) {
     const raw = text.replace(/^\/(delete|rm)\s*/, "").trim();
@@ -63,7 +107,7 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
       await tg.sendMessage(chatId, "💡 请输入要删除的动漫名称，例如：`/delete 猫与龙`");
       return;
     }
-    await handleDeleteCommand(tg, storage, chatId, raw);
+    await handleDeleteCommand(tg, storage, subService, chatId, raw);
     return;
   }
 
@@ -103,25 +147,28 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
 async function sendHelpMessage(tg: TelegramService, chatId: number | string): Promise<void> {
   const helpText =
-    `🎬 *115 动漫自动归档下载机器人 (v1.1)*\n\n` +
+    `🎬 *115 动漫自动归档下载机器人 (v1.2)*\n\n` +
     `📖 *支持的指令：*\n` +
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
-    `• \`/status\` — 检查 115 登录、保存目录与数据源状态\n` +
+    `• \`/status\` — 检查 115 登录、保存目录与订阅状态\n` +
     `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
     `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
+    `• \`/sub 作品名 [字幕组]\` — 订阅新番，开启每 12 小时自动追更\n` +
+    `• \`/unsub 作品名\` — 取消指定新番的自动追更订阅\n` +
+    `• \`/subs\` — 查看当前所有追更列表及进度\n` +
+    `• \`/checksub\` — 立即手动触发一次全量追更巡检\n` +
     `• \`/dl 作品名 [字幕组]\` — 搜索动漫并直接推送到 115 网盘对应目录\n` +
     `• \`/organize 作品名\` — 自动移动已完成离线文件并按 Bangumi 标准重命名\n` +
     `• \`/delete 作品名\` — 从 115 中删除指定番剧目录并移除离线任务\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
-    `• \`/source auto\`\n` +
-    `• \`/setpath /影视/动漫\`\n` +
-    `• \`/dl 葬送的芙莉莲 喵萌奶茶屋\`\n` +
-    `• \`/organize 猫与龙\`\n` +
-    `• \`/delete 猫与龙\`\n` +
+    `• \`/sub 葬送的芙莉莲 喵萌奶茶屋\`\n` +
+    `• \`/subs\`\n` +
+    `• \`/checksub\`\n` +
+    `• \`/dl 猫与龙 LoliHouse\`\n` +
     `• \`败犬女主太多了\`\n\n` +
     `✨ *特性说明：*\n` +
-    `深度集成 Bangumi (bgm.tv) 元数据库，自动识别官方中文译名与真实季度 (Season N)；结合蜜柑计划与动漫花园多源聚合，电视端海报墙秒级识别！`;
+    `深度集成 Bangumi 元数据与蜜柑/花园多源聚合，支持 Cloudflare Workers Cron 每 12 小时自动追更新集，推送到 115 自动规范刮削并通知！`;
 
   await tg.sendMessage(chatId, helpText);
 }
@@ -165,6 +212,7 @@ async function handleLoginCommand(
 async function handleStatusCommand(
   tg: TelegramService,
   storage: StorageService,
+  subService: SubscriptionService,
   chatId: number | string
 ): Promise<void> {
   const config = await storage.getUserConfig();
@@ -190,6 +238,9 @@ async function handleStatusCommand(
       dmhy: "🌸 仅动漫花园 (DMHY)",
     };
 
+    const subs = await subService.getAllSubscriptions();
+    const activeSubsCount = subs.filter((s) => s.status === "active").length;
+
     await tg.sendMessage(
       chatId,
       `✅ *115 状态正常*\n` +
@@ -197,17 +248,24 @@ async function handleStatusCommand(
         `🕒 授权更新时间: ${updatedDate}\n` +
         `📁 动漫默认保存目录: \`${currentPath}\` (CID: \`${currentCid}\`)\n` +
         `🌐 数据源策略: *${sourceMap[currentSource]}*\n` +
-        `📚 元数据引擎: *Bangumi (bgm.tv) 启用中*\n\n` +
-        `💡 如需修改存储位置或数据源，请点击下方按钮：`,
+        `🔔 活跃追更订阅: *${activeSubsCount}* 部 (总订阅: ${subs.length} 部)\n` +
+        `⏰ 自动巡检策略: *每天 2 次（每 12 小时）*\n\n` +
+        `💡 如需管理，请点击下方快捷按钮：`,
       {
         parse_mode: "Markdown",
         reply_markup: {
           inline_keyboard: [
             [
               {
+                text: "📋 查看追更列表",
+                callback_data: "check_subs_now",
+              },
+              {
                 text: "⚙️ 修改默认保存目录",
                 callback_data: `browse_dir:${currentCid === "0" ? "0" : currentCid}`,
               },
+            ],
+            [
               {
                 text: "🌐 配置数据源",
                 callback_data: "set_source:auto",
@@ -326,9 +384,133 @@ async function handleSetPathCommand(
   }
 }
 
+async function handleSubCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  subService: SubscriptionService,
+  chatId: number | string,
+  name: string,
+  subgroup?: string
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  await tg.sendMessage(chatId, `🔍 正在检索《*${name}*》的元数据与目录...`);
+
+  let officialTitle = name;
+  let season = 1;
+  let totalEps: number | undefined;
+
+  try {
+    const meta = await BangumiService.matchAnime(name, storage.getKv());
+    if (meta) {
+      officialTitle = meta.officialTitle;
+      season = meta.season;
+      totalEps = meta.totalEps;
+    }
+  } catch {}
+
+  const client = new U115Client(config.cookie);
+  const rootCid = config.anime_root_cid || "0";
+  const rootPath = config.anime_root_path || "";
+  const targetCid = await client.ensureAnimeDir(officialTitle, season, rootCid);
+  const targetPath = rootPath
+    ? `${rootPath}/${officialTitle}/Season ${season}/`
+    : `/${officialTitle}/Season ${season}/`;
+
+  const sub = await subService.addSubscription({
+    animeName: name,
+    officialTitle,
+    subgroup: subgroup || undefined,
+    season,
+    targetCid,
+    targetPath,
+    downloadedEpisodes: [],
+    totalEps,
+    source: config.preferred_source || "auto",
+    status: "active",
+  });
+
+  const groupTip = subgroup ? `• *字幕组*：${subgroup}\n` : "• *字幕组*：多源适配 (任意字幕组)\n";
+  const epsTip = totalEps ? `• *总集数*：全 ${totalEps} 集\n` : "";
+
+  await tg.sendMessage(
+    chatId,
+    `🎉 *《${officialTitle}》追更订阅成功！*\n\n` +
+      `📺 *目标季度*：Season ${season}\n` +
+      `${groupTip}` +
+      `${epsTip}` +
+      `📁 *保存目录*：\`${targetPath}\`\n\n` +
+      `⏰ 系统每 12 小时会自动在云端检测并下载最新发布的单集！`,
+    {
+      parse_mode: "Markdown",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "🔄 立即执行一次巡检",
+              callback_data: "check_subs_now",
+            },
+          ],
+        ],
+      },
+    }
+  );
+}
+
+async function handleUnsubCommand(
+  tg: TelegramService,
+  subService: SubscriptionService,
+  chatId: number | string,
+  name: string
+): Promise<void> {
+  const success = await subService.removeSubscription(name);
+  if (success) {
+    await tg.sendMessage(chatId, `🗑️ 已成功取消《*${name}*》的自动追更订阅！`);
+  } else {
+    await tg.sendMessage(chatId, `⚠️ 未找到匹配《*${name}*》的活跃订阅。请发送 \`/subs\` 查看当前列表。`);
+  }
+}
+
+async function handleSubsCommand(
+  tg: TelegramService,
+  subService: SubscriptionService,
+  chatId: number | string
+): Promise<void> {
+  const subs = await subService.getAllSubscriptions();
+  const { text, inline_keyboard } = renderSubscriptionList(subs);
+  await tg.sendMessage(chatId, text, {
+    parse_mode: "Markdown",
+    reply_markup: inline_keyboard.length > 0 ? { inline_keyboard } : undefined,
+  });
+}
+
+async function handleCheckSubCommand(
+  tg: TelegramService,
+  env: Env,
+  chatId: number | string
+): Promise<void> {
+  await tg.sendMessage(chatId, "🔄 正在巡检所有已订阅番剧的最新发布状态...");
+  const res = await SubscriptionScheduler.runCheck(env, chatId);
+  const detailStr =
+    res.details.length > 0 ? `\n\n📌 *更新详情*：\n` + res.details.map((d) => `• ${d}`).join("\n") : "";
+
+  await tg.sendMessage(
+    chatId,
+    `✨ *追更巡检完成！*\n\n` +
+      `📋 *订阅总数*：${res.total} 部 (本次巡检 ${res.checked} 部)\n` +
+      `🆕 *发现更新*：${res.updated} 部 (共新增推送 ${res.newEpisodesCount} 集)${detailStr}\n\n` +
+      `下次定时巡检将在 12 小时后自动运行。`
+  );
+}
+
 async function handleDeleteCommand(
   tg: TelegramService,
   storage: StorageService,
+  subService: SubscriptionService,
   chatId: number | string,
   name: string
 ): Promise<void> {
@@ -345,11 +527,15 @@ async function handleDeleteCommand(
 
   try {
     const res = await client.deleteAnimeAndTasks(name, rootCid);
+    // Also remove from subscription if exists
+    await subService.removeSubscription(name);
+
     await tg.sendMessage(
       chatId,
       `🗑️ *《${res.officialTitle}》清理完成！*\n\n` +
         `📁 *网盘目录*：${res.deletedFolder ? "✅ 已删除并移至回收站" : "未找到对应文件夹"}\n` +
-        `📥 *离线任务*：清理了 ${res.deletedTasksCount} 个离线任务\n\n` +
+        `📥 *离线任务*：清理了 ${res.deletedTasksCount} 个离线任务\n` +
+        `🔔 *追更订阅*：已同步移除\n\n` +
         `115 网盘空间已释放。`
     );
   } catch (err: any) {
@@ -502,7 +688,11 @@ async function handleDownloadCommand(
           inline_keyboard: [
             [
               {
-                text: "🗑️ 撤销/删除此任务与文件夹",
+                text: "🔔 订阅此作品自动追更",
+                callback_data: `sub_quick:${targetCid}:${officialName}:${group}`,
+              },
+              {
+                text: "🗑️ 撤销/删除",
                 callback_data: `ask_delete:${targetCid}:${officialName}`,
               },
             ],
