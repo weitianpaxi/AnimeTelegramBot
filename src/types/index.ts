@@ -17,6 +17,8 @@ export interface UserConfig {
   user_name?: string;
   anime_root_cid?: string;
   anime_root_path?: string;
+  magnet_root_cid?: string;
+  magnet_root_path?: string;
   preferred_source?: SourceType;
   updated_at: string;
 }

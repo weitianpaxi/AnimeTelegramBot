@@ -61,4 +61,34 @@ export class StorageService {
     const key = `${KV_KEYS.LOGIN_SESSION_PREFIX}${uid}`;
     await this.kv.delete(key);
   }
+
+  /**
+   * Saves pending magnets for a user during first-time directory configuration (10 minutes TTL).
+   */
+  async savePendingMagnets(chatId: number | string, magnets: string[]): Promise<void> {
+    const key = `${KV_KEYS.PENDING_MAGNET_PREFIX}${chatId}`;
+    await this.kv.put(key, JSON.stringify(magnets), { expirationTtl: 600 });
+  }
+
+  /**
+   * Retrieves pending magnets for a user.
+   */
+  async getPendingMagnets(chatId: number | string): Promise<string[] | null> {
+    const key = `${KV_KEYS.PENDING_MAGNET_PREFIX}${chatId}`;
+    const data = await this.kv.get(key);
+    if (!data) return null;
+    try {
+      return JSON.parse(data) as string[];
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Deletes pending magnets for a user.
+   */
+  async deletePendingMagnets(chatId: number | string): Promise<void> {
+    const key = `${KV_KEYS.PENDING_MAGNET_PREFIX}${chatId}`;
+    await this.kv.delete(key);
+  }
 }

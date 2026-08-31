@@ -293,6 +293,18 @@ export class U115Client {
   }
 
   /**
+   * Ensures the dedicated direct download folder (e.g. "磁力下载") exists under base CID.
+   */
+  async ensureDirectDownloadDir(
+    rootCid: string = "0",
+    folderName: string = "磁力下载"
+  ): Promise<{ cid: string; path: string }> {
+    const targetCid = await this.mkdir(rootCid, folderName);
+    console.log(`[115 Dir] Direct download target folder "${folderName}" is CID: ${targetCid}`);
+    return { cid: targetCid, path: folderName };
+  }
+
+  /**
    * Adds batch offline download magnet tasks into the target directory.
    */
   async addOfflineTasks(

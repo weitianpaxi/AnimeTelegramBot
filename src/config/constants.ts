@@ -37,8 +37,11 @@ export const KV_KEYS = {
   CONFIG: "config",
   SUBSCRIPTIONS: "anime_subscriptions",
   LOGIN_SESSION_PREFIX: "login_session:",
+  PENDING_MAGNET_PREFIX: "pending_mag:",
   DEFAULT_SESSION_TTL: 300, // 5 minutes
 } as const;
+
+export const DEFAULT_DIRECT_DOWNLOAD_DIR = "磁力下载";
 
 export const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";

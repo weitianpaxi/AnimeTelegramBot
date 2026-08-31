@@ -129,29 +129,33 @@ export function renderSourceSelector(currentSource: SourceType = "auto"): {
 }
 
 /**
- * Renders directory browser text and inline keyboard for Telegram.
+ * Renders directory browser text and inline keyboard for Telegram (supporting anime or magnet directory selection).
  */
 export async function renderFolderBrowser(
   client: U115Client,
-  cid: string = "0"
+  cid: string = "0",
+  targetType: "anime" | "magnet" = "anime"
 ): Promise<{ text: string; inline_keyboard: InlineKeyboardButton[][] }> {
   const { folders, currentPath, parentCid } = await client.listSubFolders(cid);
+  const browsePrefix = targetType === "magnet" ? "browse_mag_dir" : "browse_dir";
+  const selectPrefix = targetType === "magnet" ? "select_mag_dir" : "select_dir";
+  const titleLabel = targetType === "magnet" ? "🧲 *选择磁链直下默认保存目录*" : "📁 *选择动漫默认保存目录*";
 
   const text =
-    `📁 *选择动漫默认保存目录*\n\n` +
+    `${titleLabel}\n\n` +
     `📍 *当前路径*：\`${currentPath}\`\n` +
     `🔢 *当前 CID*：\`${cid}\`\n\n` +
-    `请在下方点击子文件夹进入，或直接设为默认保存目录：`;
+    `请在下方点击子文件夹进入，或直接设为保存目录：`;
 
   const keyboard: InlineKeyboardButton[][] = [];
 
-  // Folder navigation buttons (up to 15 folders, 1 per row for long names)
+  // Folder navigation buttons (up to 15 folders)
   for (const f of folders.slice(0, 15)) {
     const displayName = f.name.length > 25 ? f.name.slice(0, 23) + "..." : f.name;
     keyboard.push([
       {
         text: `📁 ${displayName}`,
-        callback_data: `browse_dir:${f.cid}`,
+        callback_data: `${browsePrefix}:${f.cid}`,
       },
     ]);
   }
@@ -161,20 +165,20 @@ export async function renderFolderBrowser(
   if (cid !== "0") {
     controlRow.push({
       text: "🔙 返回上一级",
-      callback_data: `browse_dir:${parentCid}`,
+      callback_data: `${browsePrefix}:${parentCid}`,
     });
   }
   controlRow.push({
     text: "🔄 刷新",
-    callback_data: `browse_dir:${cid}`,
+    callback_data: `${browsePrefix}:${cid}`,
   });
   keyboard.push(controlRow);
 
   // Confirm selection button
   keyboard.push([
     {
-      text: `✅ 将当前路径设为默认目录`,
-      callback_data: `select_dir:${cid}`,
+      text: targetType === "magnet" ? `✅ 将当前路径设为磁力下载目录` : `✅ 将当前路径设为动漫默认目录`,
+      callback_data: `${selectPrefix}:${cid}`,
     },
   ]);
 
@@ -830,6 +834,221 @@ export async function handleCallback(
       });
     }
     await tg.answerCallbackQuery(callbackId);
+    return;
+  }
+
+  // 17. Handle Magnet Folder Browser Navigation: browse_mag_dir:<cid>
+  if (data.startsWith("browse_mag_dir:")) {
+    const cid = data.replace("browse_mag_dir:", "").trim() || "0";
+    const config = await storage.getUserConfig();
+
+    if (!config || !config.cookie) {
+      await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
+      return;
+    }
+
+    const client = new U115Client(config.cookie);
+    const { text, inline_keyboard } = await renderFolderBrowser(client, cid, "magnet");
+
+    if (chatId && messageId) {
+      await tg.editMessageText(chatId, messageId, text, {
+        parse_mode: "Markdown",
+        reply_markup: { inline_keyboard },
+      });
+    }
+    await tg.answerCallbackQuery(callbackId);
+    return;
+  }
+
+  // 18. Handle Magnet Folder Selection: select_mag_dir:<cid>
+  if (data.startsWith("select_mag_dir:")) {
+    const cid = data.replace("select_mag_dir:", "").trim() || "0";
+    const config = await storage.getUserConfig();
+
+    if (!config || !config.cookie) {
+      await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
+      return;
+    }
+
+    const client = new U115Client(config.cookie);
+    const { currentPath } = await client.listSubFolders(cid);
+
+    const updatedConfig: UserConfig = {
+      ...config,
+      magnet_root_cid: cid,
+      magnet_root_path: currentPath,
+      updated_at: new Date().toISOString(),
+    };
+
+    await storage.saveUserConfig(updatedConfig);
+    await tg.answerCallbackQuery(callbackId, "🎉 磁力直下目录设置成功！");
+
+    // Check if there are pending magnets from first-time trigger
+    const pendingMagnets = chatId ? await storage.getPendingMagnets(chatId) : null;
+    if (pendingMagnets && pendingMagnets.length > 0 && chatId) {
+      await storage.deletePendingMagnets(chatId);
+      const pushRes = await client.addOfflineTasks(pendingMagnets, cid);
+      const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
+
+      if (pushRes.state) {
+        await tg.editMessageText(
+          chatId,
+          messageId!,
+          `🎉 *磁力直下目录配置成功，并已完成下载推送！*\n\n` +
+            `📁 *保存目录*：\`${currentPath}\` (CID: \`${cid}\`)\n` +
+            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n\n` +
+            `🔗 *任务列表*：\n` +
+            pendingMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
+            (pendingMagnets.length > 3 ? `\n• ...等共 ${pendingMagnets.length} 个任务` : "") +
+            `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录查看。`,
+          {
+            parse_mode: "Markdown",
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  {
+                    text: "🗑️ 撤销/删除此任务",
+                    callback_data: `del_task:${hashes.join(",")}`,
+                  },
+                  {
+                    text: "⚙️ 修改磁力保存目录",
+                    callback_data: `browse_mag_dir:${cid === "0" ? "0" : cid}`,
+                  },
+                ],
+              ],
+            },
+          }
+        );
+      } else {
+        await tg.editMessageText(
+          chatId,
+          messageId!,
+          `🎉 *磁力直下目录配置成功！*\n\n` +
+            `📁 *保存目录*：\`${currentPath}\`\n\n` +
+            `⚠️ 自动推送暂存任务失败：${pushRes.error_msg || "未知错误"}，请重新发送磁链。`,
+          { parse_mode: "Markdown" }
+        );
+      }
+    } else if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `🎉 *磁力直下默认保存目录设置成功！*\n\n` +
+          `📁 *保存路径*：\`${currentPath}\`\n` +
+          `🔢 *目录 CID*：\`${cid}\`\n\n` +
+          `以后所有直接发送的磁力链接将自动下载到该目录。`,
+        { parse_mode: "Markdown" }
+      );
+    }
+    return;
+  }
+
+  // 19. Handle Quick Create Magnet Directory: set_mag_quick
+  if (data === "set_mag_quick") {
+    const config = await storage.getUserConfig();
+    if (!config || !config.cookie) {
+      await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
+      return;
+    }
+
+    const client = new U115Client(config.cookie);
+    const baseCid = config.anime_root_cid || "0";
+    const basePath = config.anime_root_path || "";
+    const { cid: targetCid } = await client.ensureDirectDownloadDir(baseCid, "磁力下载");
+    const targetPath = basePath === "/" || !basePath ? "/磁力下载" : `${basePath}/磁力下载`;
+
+    const updatedConfig: UserConfig = {
+      ...config,
+      magnet_root_cid: targetCid,
+      magnet_root_path: targetPath,
+      updated_at: new Date().toISOString(),
+    };
+
+    await storage.saveUserConfig(updatedConfig);
+    await tg.answerCallbackQuery(callbackId, "🎉 已创建「磁力下载」专属目录！");
+
+    // Check if there are pending magnets
+    const pendingMagnets = chatId ? await storage.getPendingMagnets(chatId) : null;
+    if (pendingMagnets && pendingMagnets.length > 0 && chatId) {
+      await storage.deletePendingMagnets(chatId);
+      const pushRes = await client.addOfflineTasks(pendingMagnets, targetCid);
+      const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
+
+      if (pushRes.state) {
+        await tg.editMessageText(
+          chatId,
+          messageId!,
+          `🎉 *专属目录已创建，并已自动推送到 115！*\n\n` +
+            `📁 *保存路径*：\`${targetPath}\`\n` +
+            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n\n` +
+            `🔗 *任务列表*：\n` +
+            pendingMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
+            (pendingMagnets.length > 3 ? `\n• ...等共 ${pendingMagnets.length} 个任务` : "") +
+            `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录查看。`,
+          {
+            parse_mode: "Markdown",
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  {
+                    text: "🗑️ 撤销/删除此任务",
+                    callback_data: `del_task:${hashes.join(",")}`,
+                  },
+                  {
+                    text: "⚙️ 修改磁力保存目录",
+                    callback_data: `browse_mag_dir:${targetCid}`,
+                  },
+                ],
+              ],
+            },
+          }
+        );
+      } else {
+        await tg.editMessageText(
+          chatId,
+          messageId!,
+          `🎉 *专属目录已创建！*\n\n` +
+            `📁 *保存路径*：\`${targetPath}\`\n\n` +
+            `⚠️ 自动推送暂存任务失败：${pushRes.error_msg || "未知错误"}，请重新发送磁链。`,
+          { parse_mode: "Markdown" }
+        );
+      }
+    } else if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `🎉 *磁力直下专属目录创建成功！*\n\n` +
+          `📁 *保存路径*：\`${targetPath}\`\n` +
+          `🔢 *目录 CID*：\`${targetCid}\`\n\n` +
+          `以后所有直接发送的磁力链接将自动下载到该目录。`,
+        { parse_mode: "Markdown" }
+      );
+    }
+    return;
+  }
+
+  // 20. Handle Delete Offline Task: del_task:<hashes>
+  if (data.startsWith("del_task:")) {
+    const hashes = data.replace("del_task:", "").split(",").filter(Boolean);
+    const config = await storage.getUserConfig();
+
+    if (!config || !config.cookie) {
+      await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
+      return;
+    }
+
+    const client = new U115Client(config.cookie);
+    await client.deleteOfflineTasks(hashes, true);
+    await tg.answerCallbackQuery(callbackId, "🗑️ 已撤销并删除该离线任务！");
+
+    if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `🗑️ *离线任务已成功撤销并删除！*\n\n关联的 ${hashes.length} 个离线任务与文件已从 115 中清理。`,
+        { parse_mode: "Markdown" }
+      );
+    }
     return;
   }
 }

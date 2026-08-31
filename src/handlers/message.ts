@@ -8,6 +8,7 @@ import { searchAnimeResources } from "../services/aggregator";
 import { BangumiService } from "../services/bangumi";
 import { ReleaseClusterService } from "../services/cluster";
 import { SearchSessionService } from "../services/searchSession";
+import { cleanMagnet } from "../utils/parser";
 import {
   renderFolderBrowser,
   renderSourceSelector,
@@ -34,6 +35,13 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
   if (!text) return;
 
+  // 1. Priority Check: Direct magnet links (single or multiple)
+  const magnetMatches = text.match(/magnet:\?xt=urn:btih:[a-zA-Z0-9]+[^\s]*/gi);
+  if (magnetMatches && magnetMatches.length > 0) {
+    await handleDirectMagnetDownload(tg, storage, chatId, magnetMatches);
+    return;
+  }
+
   // Command: /start or /help
   if (text === "/start" || text === "/help") {
     await sendHelpMessage(tg, chatId);
@@ -59,10 +67,22 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
     return;
   }
 
-  // Command: /setpath or /folder
+  // Command: /setpath or /folder (anime default path)
   if (text === "/setpath" || text === "/folder" || text.startsWith("/setpath ") || text.startsWith("/folder ")) {
     const rawPath = text.replace(/^\/(setpath|folder)\s*/, "").trim();
     await handleSetPathCommand(tg, storage, chatId, rawPath);
+    return;
+  }
+
+  // Command: /setmagnet or /magnetpath (magnet dedicated path)
+  if (
+    text === "/setmagnet" ||
+    text === "/magnetpath" ||
+    text.startsWith("/setmagnet ") ||
+    text.startsWith("/magnetpath ")
+  ) {
+    const rawPath = text.replace(/^\/(setmagnet|magnetpath)\s*/, "").trim();
+    await handleSetMagnetCommand(tg, storage, chatId, rawPath);
     return;
   }
 
@@ -161,7 +181,7 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
 async function sendHelpMessage(tg: TelegramService, chatId: number | string): Promise<void> {
   const helpText =
-    `🎬 *115 动漫自动归档下载机器人 (v1.3)*\n\n` +
+    `🎬 *115 动漫自动归档下载机器人 (v1.4)*\n\n` +
     `📖 *支持的指令：*\n` +
     `• \`/search 作品名\` — 搜索动漫并交互式选择不同字幕组/画质/版本\n` +
     `• \`/dl 作品名 [字幕组]\` — 直接下载或智能弹出多版本交互选择卡片\n` +
@@ -171,18 +191,20 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/checksub\` — 立即手动触发一次全量追更巡检\n` +
     `• \`/organize 作品名\` — 自动移动已完成离线文件并按 Bangumi 标准重命名\n` +
     `• \`/delete 作品名\` — 从 115 中删除指定番剧目录并移除离线任务\n` +
-    `• \`/setpath [路径]\` — 设置默认保存目录（支持按钮点选或输入路径）\n` +
+    `• \`/setpath [路径]\` — 设置动漫番剧保存根目录（支持按钮点选或输入路径）\n` +
+    `• \`/setmagnet [路径]\` — 设置磁力直下专属保存目录（支持按钮点选或输入路径）\n` +
     `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
     `• \`/status\` — 检查 115 登录、保存目录与订阅状态\n` +
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
+    `• 直接发送 \`magnet:?xt=urn:btih:...\` — 自动秒推至磁力专属保存目录\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
     `• \`/search 葬送的芙莉莲\` (选字幕组/清晰度/选集)\n` +
     `• \`/dl 猫与龙 LoliHouse\`\n` +
     `• \`/sub 败犬女主太多了\`\n` +
-    `• \`/subs\`\n\n` +
+    `• 直接粘贴多条磁链批量推送到 115\n\n` +
     `✨ *特性说明：*\n` +
-    `支持多字幕组与清晰度智能聚类选择、单集自选下载、Bangumi 官方元数据与 12 小时云端定时自动追更！`;
+    `支持磁力直下专属目录归档、多字幕组智能聚类、单集自选下载、Bangumi 权威元数据与 12 小时云端定时自动追更！`;
 
   await tg.sendMessage(chatId, helpText);
 }
@@ -242,8 +264,10 @@ async function handleStatusCommand(
     const updatedDate = config.updated_at
       ? new Date(config.updated_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })
       : "未知";
-    const currentPath = config.anime_root_path || "/";
-    const currentCid = config.anime_root_cid || "0";
+    const currentAnimePath = config.anime_root_path || "/";
+    const currentAnimeCid = config.anime_root_cid || "0";
+    const currentMagnetPath = config.magnet_root_path || "未独立配置 (默认动漫目录下「磁力下载」)";
+    const currentMagnetCid = config.magnet_root_cid || currentAnimeCid;
     const currentSource: SourceType = (config.preferred_source as SourceType) || "auto";
 
     const sourceMap: Record<SourceType, string> = {
@@ -260,7 +284,8 @@ async function handleStatusCommand(
       `✅ *115 状态正常*\n` +
         `👤 账号: *${info.user_name}*\n` +
         `🕒 授权更新时间: ${updatedDate}\n` +
-        `📁 动漫默认保存目录: \`${currentPath}\` (CID: \`${currentCid}\`)\n` +
+        `📁 动漫默认保存目录: \`${currentAnimePath}\` (CID: \`${currentAnimeCid}\`)\n` +
+        `🧲 磁力直下保存目录: \`${currentMagnetPath}\` (CID: \`${config.magnet_root_cid || "自动"}\`)\n` +
         `🌐 数据源策略: *${sourceMap[currentSource]}*\n` +
         `🔔 活跃追更订阅: *${activeSubsCount}* 部 (总订阅: ${subs.length} 部)\n` +
         `⏰ 自动巡检策略: *每天 2 次（每 12 小时）*\n\n` +
@@ -275,11 +300,15 @@ async function handleStatusCommand(
                 callback_data: "check_subs_now",
               },
               {
-                text: "⚙️ 修改默认保存目录",
-                callback_data: `browse_dir:${currentCid === "0" ? "0" : currentCid}`,
+                text: "📁 修改动漫保存目录",
+                callback_data: `browse_dir:${currentAnimeCid === "0" ? "0" : currentAnimeCid}`,
               },
             ],
             [
+              {
+                text: "🧲 修改磁力保存目录",
+                callback_data: `browse_mag_dir:${currentMagnetCid === "0" ? "0" : currentMagnetCid}`,
+              },
               {
                 text: "🌐 配置数据源",
                 callback_data: "set_source:auto",
@@ -849,5 +878,167 @@ async function handleDownloadCommand(
         `🔗 *示例磁链*：\`${sampleMagnet}\`\n\n` +
         `💡 提示：如果提示链接错误，请检查 115 账号空间是否充足或 Cookie 是否已过期。`
     );
+  }
+}
+
+/**
+ * Handles direct magnet link offline download submission.
+ * Guides first-time user to set up a dedicated magnet folder if not configured.
+ */
+async function handleDirectMagnetDownload(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  rawMagnets: string[]
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  // Normalize all magnet links to 40-char Hex SHA1
+  const cleanMagnets = rawMagnets.map((m) => cleanMagnet(m.trim())).filter(Boolean);
+  if (cleanMagnets.length === 0) {
+    await tg.sendMessage(chatId, "❌ 未能识别到有效的磁力链接。");
+    return;
+  }
+
+  // Check if user has configured magnet_root_cid
+  if (!config.magnet_root_cid) {
+    // First-time setup flow: save pending magnets into KV
+    await storage.savePendingMagnets(chatId, cleanMagnets);
+
+    await tg.sendMessage(
+      chatId,
+      `🧲 *检测到 ${cleanMagnets.length} 个磁力下载链接！*\n\n` +
+        `由于您是首次使用磁力直下功能，请选择默认保存的专属文件夹：\n\n` +
+        `💡 *选项说明*：\n` +
+        `1️⃣ *快速创建*：在当前动漫根目录下自动新建并绑定「磁力下载」子文件夹\n` +
+        `2️⃣ *自定义浏览*：在 115 网盘目录树中点选已有文件夹`,
+      {
+        parse_mode: "Markdown",
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "⚡ 在动漫目录下新建「磁力下载」并开始",
+                callback_data: "set_mag_quick",
+              },
+            ],
+            [
+              {
+                text: "📂 浏览网盘选择指定文件夹",
+                callback_data: "browse_mag_dir:0",
+              },
+            ],
+          ],
+        },
+      }
+    );
+    return;
+  }
+
+  // Config exists: push immediately to magnet_root_cid
+  const client = new U115Client(config.cookie);
+  const targetCid = config.magnet_root_cid;
+  const targetPath = config.magnet_root_path || "/磁力下载";
+
+  await tg.sendMessage(
+    chatId,
+    `🧲 正在向 115 专属目录提交 *${cleanMagnets.length}* 个磁链离线任务...`
+  );
+
+  const pushRes = await client.addOfflineTasks(cleanMagnets, targetCid);
+  const hashes = cleanMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
+
+  if (pushRes.state) {
+    await tg.sendMessage(
+      chatId,
+      `✅ *已成功提交 115 磁力离线下载！*\n\n` +
+        `📁 *保存目录*：\`${targetPath}\`\n` +
+        `🔢 *任务数量*：${cleanMagnets.length} 个离线任务\n\n` +
+        `🔗 *任务列表*：\n` +
+        cleanMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
+        (cleanMagnets.length > 3 ? `\n• ...等共 ${cleanMagnets.length} 个任务` : "") +
+        `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录查看。`,
+      {
+        parse_mode: "Markdown",
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "🗑️ 撤销/删除此任务",
+                callback_data: `del_task:${hashes.join(",")}`,
+              },
+              {
+                text: "⚙️ 修改磁力保存目录",
+                callback_data: `browse_mag_dir:${targetCid}`,
+              },
+            ],
+          ],
+        },
+      }
+    );
+  } else {
+    await tg.sendMessage(
+      chatId,
+      `❌ *推送离线任务失败*\n\n` +
+        `⚠️ *错误原因*：${pushRes.error_msg || "未知错误"}\n` +
+        `📁 *目标目录*：\`${targetPath}\``
+    );
+  }
+}
+
+/**
+ * Handles /setmagnet command to configure dedicated folder for direct magnet downloads.
+ */
+async function handleSetMagnetCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  chatId: number | string,
+  rawPath: string
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  if (!config || !config.cookie) {
+    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    return;
+  }
+
+  const client = new U115Client(config.cookie);
+
+  if (!rawPath) {
+    // Interactive button directory browser for magnet
+    const currentCid = config.magnet_root_cid || config.anime_root_cid || "0";
+    const { text, inline_keyboard } = await renderFolderBrowser(client, currentCid, "magnet");
+    await tg.sendMessage(chatId, text, {
+      parse_mode: "Markdown",
+      reply_markup: { inline_keyboard },
+    });
+    return;
+  }
+
+  // Direct text path resolution (e.g. /影视/磁力下载)
+  await tg.sendMessage(chatId, `🔄 正在解析并创建 115 磁力目录：\`${rawPath}\`...`);
+  try {
+    const resolved = await client.resolvePathToCid(rawPath, "0");
+    const updatedConfig: UserConfig = {
+      ...config,
+      magnet_root_cid: resolved.cid,
+      magnet_root_path: resolved.path,
+      updated_at: new Date().toISOString(),
+    };
+
+    await storage.saveUserConfig(updatedConfig);
+
+    await tg.sendMessage(
+      chatId,
+      `🎉 *磁力直下默认保存目录设置成功！*\n\n` +
+        `📁 *保存路径*：\`${resolved.path}\`\n` +
+        `🔢 *目录 CID*：\`${resolved.cid}\`\n\n` +
+        `以后所有直接发送的磁力链接将自动下载到该目录。`
+    );
+  } catch (err: any) {
+    await tg.sendMessage(chatId, `❌ 设置目录失败：${err.message || String(err)}`);
   }
 }

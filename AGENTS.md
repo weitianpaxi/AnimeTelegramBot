@@ -89,6 +89,8 @@ src/
 
 | 指令 / 输入 | 处理入口 (`message.ts`) | 功能说明 |
 |---|---|---|
+| `magnet:?xt=urn:btih:...` | `handleDirectMagnetDownload` | 直接粘贴单/多条磁力链接，一键推送到 115 磁力专属保存目录 |
+| `/setmagnet [路径]` | `handleSetMagnetCommand` | 交互式按钮浏览目录或输入路径设置磁力直下专属保存目录 |
 | `/search <作品名>` | `handleSearchCommand` | 模糊搜索，聚类出所有字幕组/画质版本并弹出交互卡片 |
 | `/dl <作品名> [字幕组]` | `handleDownloadCommand` | 若指定字幕组直接秒推；若未指定且多版本则弹出选卡 |
 | `/sub <作品名> [字幕组]` | `handleSubCommand` | 订阅指定番剧，加入 12 小时云端自动增量追更队列 |
@@ -97,9 +99,9 @@ src/
 | `/checksub` | `handleCheckSubCommand` | 立即手动触发一次全量追更巡检，不等待定时 Cron |
 | `/organize <作品名>` | `handleOrganizeCommand` | 手动整理指定番剧：展平嵌套子目录、删空目录与垃圾文件并重命名 |
 | `/delete <作品名>` | `handleDeleteCommand` | 从 115 中彻底删除该番剧文件夹，并清理全部关联离线任务 |
-| `/setpath [路径]` | `handleSetPathCommand` | 交互式按钮浏览目录或输入路径设置保存根目录 |
+| `/setpath [路径]` | `handleSetPathCommand` | 交互式按钮浏览目录或输入路径设置动漫番剧保存根目录 |
 | `/source [auto\|mikan\|dmhy]` | `handleSourceCommand` | 设置检索源策略（智能聚合 / 仅蜜柑 / 仅花园） |
-| `/status` | `handleStatusCommand` | 查看 115 账号状态、当前保存目录、数据源及活跃追更数 |
+| `/status` | `handleStatusCommand` | 查看 115 账号状态、动漫与磁力保存目录、数据源及活跃追更数 |
 | `/login` | `handleLoginCommand` | 获取 115 登录二维码图片，手机扫码并在 App 确认后一键绑定 |
 | `/help` 或 `/start` | `sendHelpMessage` | 查看帮助说明与可用指令列表 |
 
@@ -109,6 +111,7 @@ src/
 
 本项目测试套件位于 `test/` 目录，由 **Vitest** 驱动，全部设计为隔离的纯函数或 Mock KV 测试：
 
+- `test/magnet.test.ts`: 磁链正则提取（单条/多条）、Base32 转 Hex SHA1、首次暂存 KV 与专属目录推导。
 - `test/parser.test.ts`: 标题正则解析、季度/集数提取、Base32 转 Hex SHA1、容量格式化。
 - `test/bangumi.test.ts`: Bangumi 元数据解析、启发式与关联图谱季度推导。
 - `test/cluster.test.ts`: 发布版本聚类、打分排序算法、选卡/选集卡片渲染。

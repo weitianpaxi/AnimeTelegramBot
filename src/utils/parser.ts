@@ -65,7 +65,7 @@ export function cleanMagnet(raw: string): string {
   if (unescaped.toLowerCase().startsWith("magnet:")) {
     const btihMatch = unescaped.match(/xt=urn:btih:([^&?#\s]+)/i);
     if (btihMatch && btihMatch[1]) {
-      let hash = btihMatch[1].trim();
+      let hash = btihMatch[1].trim().replace(/=+$/, "");
       // If hash is 32-character Base32, convert to 40-character Hex
       if (hash.length === 32 && /^[a-z2-7]+$/i.test(hash)) {
         hash = base32ToHex(hash);
