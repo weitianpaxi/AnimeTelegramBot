@@ -891,16 +891,35 @@ export async function handleCallback(
       const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
 
       if (pushRes.state) {
+        // Wait for cloud initialization then clean
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const cleanStats = await client.cleanJunkAndEmptyFolders(cid);
+
+        let cleanText = "";
+        if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+          cleanText =
+            `\n🧹 *智能清洗统计*：\n` +
+            `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
+            (cleanStats.deletedEmptyDirsCount > 0
+              ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
+              : "") +
+            `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+        } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
+          cleanText =
+            `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+        }
+
         await tg.editMessageText(
           chatId,
           messageId!,
-          `🎉 *磁力直下目录配置成功，并已完成下载推送！*\n\n` +
+          `🎉 *磁力直下目录配置成功，并已完成下载推送与清理！*\n\n` +
             `📁 *保存目录*：\`${currentPath}\` (CID: \`${cid}\`)\n` +
-            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n\n` +
+            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n` +
+            `${cleanText}\n` +
             `🔗 *任务列表*：\n` +
             pendingMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
             (pendingMagnets.length > 3 ? `\n• ...等共 ${pendingMagnets.length} 个任务` : "") +
-            `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录查看。`,
+            `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`,
           {
             parse_mode: "Markdown",
             reply_markup: {
@@ -975,16 +994,35 @@ export async function handleCallback(
       const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
 
       if (pushRes.state) {
+        // Wait for cloud initialization then clean
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const cleanStats = await client.cleanJunkAndEmptyFolders(targetCid);
+
+        let cleanText = "";
+        if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+          cleanText =
+            `\n🧹 *智能清洗统计*：\n` +
+            `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
+            (cleanStats.deletedEmptyDirsCount > 0
+              ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
+              : "") +
+            `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+        } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
+          cleanText =
+            `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+        }
+
         await tg.editMessageText(
           chatId,
           messageId!,
-          `🎉 *专属目录已创建，并已自动推送到 115！*\n\n` +
+          `🎉 *专属目录已创建，并已自动推送到 115 并完成清理！*\n\n` +
             `📁 *保存路径*：\`${targetPath}\`\n` +
-            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n\n` +
+            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n` +
+            `${cleanText}\n` +
             `🔗 *任务列表*：\n` +
             pendingMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
             (pendingMagnets.length > 3 ? `\n• ...等共 ${pendingMagnets.length} 个任务` : "") +
-            `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录查看。`,
+            `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`,
           {
             parse_mode: "Markdown",
             reply_markup: {

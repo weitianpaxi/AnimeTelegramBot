@@ -946,22 +946,43 @@ async function handleDirectMagnetDownload(
 
   await tg.sendMessage(
     chatId,
-    `🧲 正在向 115 专属目录提交 *${cleanMagnets.length}* 个磁链离线任务...`
+    `🧲 正在向 115 提交 *${cleanMagnets.length}* 个磁链离线任务并执行杂鱼广告自动清理...`
   );
 
   const pushRes = await client.addOfflineTasks(cleanMagnets, targetCid);
   const hashes = cleanMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
 
   if (pushRes.state) {
+    // Wait for 115 cloud cache initialization (秒传 / 云端落地)
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    // Auto clean junk ad files and prune empty directories
+    const cleanStats = await client.cleanJunkAndEmptyFolders(targetCid);
+
+    let cleanText = "";
+    if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+      cleanText =
+        `\n🧹 *智能清洗统计*：\n` +
+        `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
+        (cleanStats.deletedEmptyDirsCount > 0
+          ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
+          : "") +
+        `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+    } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
+      cleanText =
+        `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+    }
+
     await tg.sendMessage(
       chatId,
-      `✅ *已成功提交 115 磁力离线下载！*\n\n` +
+      `✅ *已成功提交 115 磁力离线下载并完成杂鱼清理！*\n\n` +
         `📁 *保存目录*：\`${targetPath}\`\n` +
-        `🔢 *任务数量*：${cleanMagnets.length} 个离线任务\n\n` +
+        `🔢 *任务数量*：${cleanMagnets.length} 个离线任务\n` +
+        `${cleanText}\n` +
         `🔗 *任务列表*：\n` +
         cleanMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
         (cleanMagnets.length > 3 ? `\n• ...等共 ${cleanMagnets.length} 个任务` : "") +
-        `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录查看。`,
+        `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`,
       {
         parse_mode: "Markdown",
         reply_markup: {

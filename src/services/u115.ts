@@ -11,7 +11,7 @@ import {
   U115QrTokenResponse,
   U115UserInfo,
 } from "../types";
-import { parseTitle } from "../utils/parser";
+import { evaluateFile, parseTitle } from "../utils/parser";
 import { BangumiService } from "./bangumi";
 
 export class U115Client {
@@ -713,6 +713,97 @@ export class U115Client {
       sampleNames,
       officialTitle,
       season: resolvedSeason,
+    };
+  }
+
+  /**
+   * Recursively scans a target directory CID, deletes all ad/junk files
+   * (keeping only valid whitelisted videos >= 10MB and subtitles),
+   * and prunes any subfolders that become empty after cleaning.
+   */
+  async cleanJunkAndEmptyFolders(targetCid: string): Promise<{
+    deletedJunkCount: number;
+    deletedEmptyDirsCount: number;
+    preservedVideosCount: number;
+    preservedSubsCount: number;
+  }> {
+    let deletedJunkCount = 0;
+    let deletedEmptyDirsCount = 0;
+    let preservedVideosCount = 0;
+    let preservedSubsCount = 0;
+
+    const processFolder = async (cid: string, isRoot: boolean): Promise<boolean> => {
+      const items = await this.listFiles(cid);
+      const junkFidsToDelete: string[] = [];
+      const subDirCids: string[] = [];
+
+      for (const item of items) {
+        if (item.cid && String(item.cid) !== String(cid)) {
+          // Subfolder
+          subDirCids.push(String(item.cid));
+        } else if (item.fid) {
+          // File
+          const fileName = String(item.n || "");
+          const fileSize = typeof item.s === "number" ? item.s : undefined;
+          const evaluation = evaluateFile(fileName, fileSize);
+
+          if (evaluation === "junk") {
+            junkFidsToDelete.push(String(item.fid));
+          } else if (evaluation === "keep_video") {
+            preservedVideosCount++;
+          } else if (evaluation === "keep_sub") {
+            preservedSubsCount++;
+          }
+        }
+      }
+
+      // Batch delete junk files in current folder
+      if (junkFidsToDelete.length > 0) {
+        console.log(`[115 Clean] Deleting ${junkFidsToDelete.length} junk files in CID: ${cid}`);
+        const ok = await this.deleteFiles(junkFidsToDelete);
+        if (ok) {
+          deletedJunkCount += junkFidsToDelete.length;
+        }
+      }
+
+      // Recursively process subdirectories
+      const emptySubDirsToDelete: string[] = [];
+      for (const subCid of subDirCids) {
+        const isSubEmpty = await processFolder(subCid, false);
+        if (isSubEmpty) {
+          emptySubDirsToDelete.push(subCid);
+        }
+      }
+
+      // Batch delete empty subdirectories
+      if (emptySubDirsToDelete.length > 0) {
+        console.log(`[115 Clean] Pruning ${emptySubDirsToDelete.length} empty subdirectories in CID: ${cid}`);
+        const ok = await this.deleteFiles(emptySubDirsToDelete);
+        if (ok) {
+          deletedEmptyDirsCount += emptySubDirsToDelete.length;
+        }
+      }
+
+      // Check if this folder itself is now empty (if not the root target directory)
+      if (!isRoot) {
+        const remaining = await this.listFiles(cid);
+        return remaining.length === 0;
+      }
+
+      return false;
+    };
+
+    try {
+      await processFolder(targetCid, true);
+    } catch (err) {
+      console.error(`[115 Clean] Error cleaning junk & empty folders in CID ${targetCid}:`, err);
+    }
+
+    return {
+      deletedJunkCount,
+      deletedEmptyDirsCount,
+      preservedVideosCount,
+      preservedSubsCount,
     };
   }
 }

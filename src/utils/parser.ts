@@ -151,3 +151,79 @@ export function parseTitle(rawTitle: string): ParsedTitleInfo {
     episodes,
   };
 }
+
+// 1. Video extension whitelist
+export const ALLOWED_VIDEO_EXTS = new Set([
+  ".mp4",
+  ".mkv",
+  ".avi",
+  ".mov",
+  ".wmv",
+  ".flv",
+  ".webm",
+  ".ts",
+  ".m2ts",
+  ".iso",
+  ".rmvb",
+  ".m4v",
+]);
+
+// 2. Subtitle extension whitelist
+export const ALLOWED_SUBTITLE_EXTS = new Set([
+  ".srt",
+  ".ass",
+  ".ssa",
+  ".sub",
+  ".vtt",
+  ".idx",
+]);
+
+// 3. Minimum valid video size (10 MB = 10 * 1024 * 1024 bytes)
+export const MIN_VALID_VIDEO_SIZE = 10 * 1024 * 1024;
+
+// 4. Upper bound for suspicious small sample video files (30 MB)
+export const SAMPLE_SUSPICIOUS_VIDEO_SIZE = 30 * 1024 * 1024;
+
+// 5. Traditional & Simplified Chinese + English/Pinyin ad filename regex
+export const AD_FILENAME_REGEX =
+  /(?:^|[._\-\s\[【(])(sample|promo|preview|trailer|teaser|ad|advertisement|thz|thz\.la|sis001|t66y|18p2p|javbus|sehuatang|91porn|fuli|bocai|aomen|广告|廣告|宣传|宣傳|招募|发布页|發布頁|發佈頁|最新地址|防封|解压密码|解壓密碼|点击观看|點擊觀看|加群|代充|福利|体验|體驗|首发|首發|扫码|掃碼|发卡|發卡|菠菜|博彩|澳门|澳門|赌场|賭場|充值|儲值|引流|免费观看|免費觀看|优惠|優惠|推广|推廣|注册|註冊|领券|領券|永久地址|官方网址|官方網址)(?:[._\-\s\]】)]|$)/i;
+
+export type FileEvaluationResult = "keep_video" | "keep_sub" | "junk";
+
+/**
+ * Evaluates whether a file should be preserved (video/subtitle) or deleted as junk/ad.
+ */
+export function evaluateFile(fileName: string, sizeBytes?: number): FileEvaluationResult {
+  const cleanName = cleanXmlString(fileName).trim();
+  const match = cleanName.toLowerCase().match(/\.([a-z0-9]+)$/);
+  if (!match) return "junk";
+
+  const ext = `.${match[1]}`;
+  const size = typeof sizeBytes === "number" && !isNaN(sizeBytes) ? sizeBytes : 0;
+
+  // 1. Subtitles: keep if non-empty (size > 0 or size not provided)
+  if (ALLOWED_SUBTITLE_EXTS.has(ext)) {
+    return sizeBytes !== undefined && size === 0 ? "junk" : "keep_sub";
+  }
+
+  // 2. Videos: check size and ad heuristics
+  if (ALLOWED_VIDEO_EXTS.has(ext)) {
+    // If size is provided and less than 10 MB, it is a junk/ad placeholder
+    if (sizeBytes !== undefined && size < MIN_VALID_VIDEO_SIZE) {
+      return "junk";
+    }
+    // If size is between 10 MB and 30 MB and matches ad keywords, it is an ad/sample
+    if (sizeBytes !== undefined && size < SAMPLE_SUSPICIOUS_VIDEO_SIZE && AD_FILENAME_REGEX.test(cleanName)) {
+      return "junk";
+    }
+    // If size is not provided but matches obvious ad keywords
+    if (sizeBytes === undefined && AD_FILENAME_REGEX.test(cleanName)) {
+      return "junk";
+    }
+    return "keep_video";
+  }
+
+  // 3. All other extensions are junk
+  return "junk";
+}
+

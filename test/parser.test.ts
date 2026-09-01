@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTitle, cleanXmlString, cleanMagnet, base32ToHex } from "../src/utils/parser";
+import { parseTitle, cleanXmlString, cleanMagnet, base32ToHex, evaluateFile } from "../src/utils/parser";
 
 describe("Title Parser Utility", () => {
   it("should clean CDATA and HTML entities properly", () => {
@@ -79,5 +79,50 @@ describe("Title Parser Utility", () => {
 
     expect(result.group).toBe("爱恋字幕社");
     expect(result.episodes).toEqual([25]);
+  });
+
+  it("should correctly classify junk non-media files", () => {
+    expect(evaluateFile("最新发布页.url", 100)).toBe("junk");
+    expect(evaluateFile("声明.txt", 500)).toBe("junk");
+    expect(evaluateFile("index.html", 2000)).toBe("junk");
+    expect(evaluateFile("download.torrent", 15000)).toBe("junk");
+    expect(evaluateFile("setup.exe", 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("cover.jpg", 200 * 1024)).toBe("junk");
+    expect(evaluateFile("preview.png", 300 * 1024)).toBe("junk");
+  });
+
+  it("should preserve valid subtitle files with size > 0", () => {
+    expect(evaluateFile("[喵萌] 芙莉莲 01.ass", 80 * 1024)).toBe("keep_sub");
+    expect(evaluateFile("movie.chs.srt", 45 * 1024)).toBe("keep_sub");
+    expect(evaluateFile("empty.srt", 0)).toBe("junk");
+  });
+
+  it("should filter out small video files below 10MB as junk", () => {
+    // 2 MB video ad
+    expect(evaluateFile("promo.mp4", 2 * 1024 * 1024)).toBe("junk");
+    // 8 MB dummy video
+    expect(evaluateFile("episode.mkv", 8 * 1024 * 1024)).toBe("junk");
+    // 15 MB clean anime CM without ad keywords -> keep
+    expect(evaluateFile("Frieren_CM1.mp4", 15 * 1024 * 1024)).toBe("keep_video");
+    // 500 MB normal anime episode -> keep
+    expect(evaluateFile("[喵萌] 芙莉莲 01.mkv", 500 * 1024 * 1024)).toBe("keep_video");
+  });
+
+  it("should filter out suspicious sample videos with Traditional and Simplified Chinese ad keywords", () => {
+    // Simplified Chinese ad keywords in 15MB video
+    expect(evaluateFile("最新发布页_宣传.mp4", 15 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("解压密码_点击观看.mp4", 20 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("澳门赌场_福利.mp4", 18 * 1024 * 1024)).toBe("junk");
+
+    // Traditional Chinese ad keywords in 15MB video
+    expect(evaluateFile("最新發布頁_宣傳.mp4", 15 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("解壓密碼_點擊觀看.mp4", 20 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("澳門賭場_福利_儲值.mp4", 18 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("官方網址_推廣_註冊.mkv", 12 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("免費觀看_領券.mp4", 22 * 1024 * 1024)).toBe("junk");
+
+    // English ad keywords
+    expect(evaluateFile("sample.mp4", 15 * 1024 * 1024)).toBe("junk");
+    expect(evaluateFile("movie_promo.mkv", 25 * 1024 * 1024)).toBe("junk");
   });
 });

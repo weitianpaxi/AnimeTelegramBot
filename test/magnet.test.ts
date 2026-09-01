@@ -78,4 +78,60 @@ describe("Magnet Extraction and Direct Download Service", () => {
     expect(res.cid).toBe("cid_磁力下载_under_root_100");
     expect(res.path).toBe("磁力下载");
   });
+
+  it("should recursively clean junk ad files and prune empty subfolders in U115Client", async () => {
+    const client = new U115Client("test_cookie");
+
+    // Virtual filesystem in memory for testing
+    const fileSystem: Record<string, any[]> = {
+      root_target: [
+        { fid: "f1", n: "正片.mp4", s: 500 * 1024 * 1024 }, // 500MB video -> keep
+        { fid: "f2", n: "字幕.ass", s: 80 * 1024 }, // subtitle -> keep
+        { fid: "f3", n: "最新发布页_宣传.url", s: 120 }, // ad file -> delete
+        { fid: "f4", n: "廣告_引流.mp4", s: 2 * 1024 * 1024 }, // 2MB ad video -> delete
+        { cid: "sub_dir_1", n: "NestedJunkFolder" }, // Subfolder that only has junk
+      ],
+      sub_dir_1: [
+        { fid: "f5", n: "index.html", s: 1024 }, // html -> delete
+        { fid: "f6", n: "声明.txt", s: 512 }, // txt -> delete
+      ],
+    };
+
+    const deletedFids: string[] = [];
+
+    // Mock listFiles
+    client.listFiles = async (cid: string) => {
+      const items = fileSystem[cid] || [];
+      // Return items that haven't been deleted
+      return items.filter((it) => {
+        if (it.fid && deletedFids.includes(it.fid)) return false;
+        if (it.cid && deletedFids.includes(it.cid)) return false;
+        return true;
+      });
+    };
+
+    // Mock deleteFiles
+    client.deleteFiles = async (fids: string[]) => {
+      deletedFids.push(...fids);
+      return true;
+    };
+
+    const stats = await client.cleanJunkAndEmptyFolders("root_target");
+
+    // Expected:
+    // f3, f4, f5, f6 deleted as junk (4 files)
+    // sub_dir_1 pruned because it became empty (1 empty folder)
+    // f1 preserved as video (1 video)
+    // f2 preserved as sub (1 sub)
+    expect(stats.deletedJunkCount).toBe(4);
+    expect(stats.deletedEmptyDirsCount).toBe(1);
+    expect(stats.preservedVideosCount).toBe(1);
+    expect(stats.preservedSubsCount).toBe(1);
+
+    expect(deletedFids).toContain("f3");
+    expect(deletedFids).toContain("f4");
+    expect(deletedFids).toContain("f5");
+    expect(deletedFids).toContain("f6");
+    expect(deletedFids).toContain("sub_dir_1");
+  });
 });
