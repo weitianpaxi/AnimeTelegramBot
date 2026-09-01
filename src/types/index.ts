@@ -10,6 +10,7 @@ export interface Env {
   CONFIG_KV: KVNamespace;
   TG_BOT_TOKEN: string;
   TG_ADMIN_ID: string;
+  WORKER_DOMAIN?: string;
 }
 
 export interface UserConfig {

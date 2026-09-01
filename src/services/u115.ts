@@ -806,4 +806,100 @@ export class U115Client {
       preservedSubsCount,
     };
   }
+
+  /**
+   * Finds the primary/largest video file in the target directory (recursively).
+   * Returns its fid, name, pickcode (pc), and file size.
+   */
+  async findMainVideoFile(targetCid: string): Promise<{
+    fid: string;
+    name: string;
+    pickcode: string;
+    size: number;
+  } | null> {
+    const videoFiles: Array<{ fid: string; name: string; pickcode: string; size: number }> = [];
+
+    const scan = async (cid: string) => {
+      const items = await this.listFiles(cid);
+      for (const item of items) {
+        if (item.cid && String(item.cid) !== String(cid)) {
+          await scan(String(item.cid));
+        } else if (item.fid) {
+          const fileName = String(item.n || "");
+          const fileSize = typeof item.s === "number" ? item.s : 0;
+          const pc = String(item.pc || item.pickcode || "");
+          if (evaluateFile(fileName, fileSize) === "keep_video" && pc) {
+            videoFiles.push({
+              fid: String(item.fid),
+              name: fileName,
+              pickcode: pc,
+              size: fileSize,
+            });
+          }
+        }
+      }
+    };
+
+    try {
+      await scan(targetCid);
+    } catch (err) {
+      console.error(`[115 findMainVideoFile] Error in CID ${targetCid}:`, err);
+    }
+
+    if (videoFiles.length === 0) return null;
+
+    // Sort by file size descending to pick the main feature / episode
+    videoFiles.sort((a, b) => b.size - a.size);
+    return videoFiles[0];
+  }
+
+  /**
+   * Fetches the direct CDN download / streaming URL for a given 115 pickcode.
+   */
+  async getVideoDownloadUrl(pickcode: string): Promise<{
+    state: boolean;
+    file_url?: string;
+    file_name?: string;
+    file_size?: number;
+    error_msg?: string;
+  }> {
+    try {
+      const url = `${API_ENDPOINTS.U115_FILES_DOWNLOAD}?pickcode=${encodeURIComponent(pickcode)}`;
+      const res = await fetch(url, {
+        headers: this.headers,
+      });
+      const data: any = await res.json();
+
+      if (data && data.state && data.file_url) {
+        return {
+          state: true,
+          file_url: data.file_url,
+          file_name: data.file_name,
+          file_size: data.file_size,
+        };
+      }
+
+      // Check nested data format
+      const nestedUrl = data?.data?.url?.url || data?.data?.file_url;
+      if (nestedUrl) {
+        return {
+          state: true,
+          file_url: nestedUrl,
+          file_name: data.data?.file_name || data.file_name,
+          file_size: data.data?.file_size || data.file_size,
+        };
+      }
+
+      return {
+        state: false,
+        error_msg: data?.msg || data?.error || "未能获取到 115 视频直链",
+      };
+    } catch (err: any) {
+      console.error(`[115 getVideoDownloadUrl] Error for pickcode ${pickcode}:`, err);
+      return {
+        state: false,
+        error_msg: String(err?.message || err),
+      };
+    }
+  }
 }

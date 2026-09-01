@@ -1,4 +1,4 @@
-import { Env, SourceType, TelegramMessage, UserConfig } from "../types";
+import { Env, InlineKeyboardButton, SourceType, TelegramMessage, UserConfig } from "../types";
 import { StorageService } from "../services/storage";
 import { SubscriptionService } from "../services/subscription";
 import { SubscriptionScheduler } from "../services/scheduler";
@@ -8,7 +8,8 @@ import { searchAnimeResources } from "../services/aggregator";
 import { BangumiService } from "../services/bangumi";
 import { ReleaseClusterService } from "../services/cluster";
 import { SearchSessionService } from "../services/searchSession";
-import { cleanMagnet } from "../utils/parser";
+import { cleanMagnet, formatBytes } from "../utils/parser";
+import { generateStreamToken } from "../utils/security";
 import {
   renderFolderBrowser,
   renderSourceSelector,
@@ -38,7 +39,7 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
   // 1. Priority Check: Direct magnet links (single or multiple)
   const magnetMatches = text.match(/magnet:\?xt=urn:btih:[a-zA-Z0-9]+[^\s]*/gi);
   if (magnetMatches && magnetMatches.length > 0) {
-    await handleDirectMagnetDownload(tg, storage, chatId, magnetMatches);
+    await handleDirectMagnetDownload(tg, storage, env, chatId, magnetMatches);
     return;
   }
 
@@ -888,6 +889,7 @@ async function handleDownloadCommand(
 async function handleDirectMagnetDownload(
   tg: TelegramService,
   storage: StorageService,
+  env: Env,
   chatId: number | string,
   rawMagnets: string[]
 ): Promise<void> {
@@ -973,31 +975,69 @@ async function handleDirectMagnetDownload(
         `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
     }
 
+    // For single magnet link, look for primary video file and generate IINA / nPlayer player links
+    let videoDetailText = "";
+    const inlineButtons: InlineKeyboardButton[][] = [];
+
+    if (cleanMagnets.length === 1) {
+      const mainVideo = await client.findMainVideoFile(targetCid);
+      if (mainVideo && mainVideo.pickcode) {
+        const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
+        const workerDomain = env.WORKER_DOMAIN || "115-anime-telegram-bot.workers.dev";
+        const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
+
+        videoDetailText = `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n`;
+
+        inlineButtons.push([
+          {
+            text: "🍎 IINA 播放 (Mac)",
+            url: `${playBase}&player=iina`,
+          },
+          {
+            text: "📱 nPlayer (iOS/安卓)",
+            url: `${playBase}&player=nplayer`,
+          },
+        ]);
+        inlineButtons.push([
+          {
+            text: "🌐 网页在线播放",
+            url: `${playBase}&player=web`,
+          },
+        ]);
+      }
+    }
+
+    inlineButtons.push([
+      {
+        text: "🗑️ 撤销/删除此任务",
+        callback_data: `del_task:${hashes.join(",")}`,
+      },
+      {
+        text: "⚙️ 修改磁力保存目录",
+        callback_data: `browse_mag_dir:${targetCid}`,
+      },
+    ]);
+
+    const playTip =
+      cleanMagnets.length === 1 && inlineButtons.length > 1
+        ? `\n\n🍿 *点击下方按钮可直接在 IINA / nPlayer 中串流播放！*`
+        : `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`;
+
     await tg.sendMessage(
       chatId,
       `✅ *已成功提交 115 磁力离线下载并完成杂鱼清理！*\n\n` +
         `📁 *保存目录*：\`${targetPath}\`\n` +
         `🔢 *任务数量*：${cleanMagnets.length} 个离线任务\n` +
+        `${videoDetailText}` +
         `${cleanText}\n` +
         `🔗 *任务列表*：\n` +
         cleanMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
         (cleanMagnets.length > 3 ? `\n• ...等共 ${cleanMagnets.length} 个任务` : "") +
-        `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`,
+        `${playTip}`,
       {
         parse_mode: "Markdown",
         reply_markup: {
-          inline_keyboard: [
-            [
-              {
-                text: "🗑️ 撤销/删除此任务",
-                callback_data: `del_task:${hashes.join(",")}`,
-              },
-              {
-                text: "⚙️ 修改磁力保存目录",
-                callback_data: `browse_mag_dir:${targetCid}`,
-              },
-            ],
-          ],
+          inline_keyboard: inlineButtons,
         },
       }
     );

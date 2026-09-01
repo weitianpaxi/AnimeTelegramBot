@@ -1,0 +1,103 @@
+import { describe, it, expect, vi } from "vitest";
+import { generateStreamToken, verifyStreamToken } from "../src/utils/security";
+import { U115Client } from "../src/services/u115";
+
+describe("Stream Security & Video Streaming Tests", () => {
+  const secret = "test_bot_token_secret_123456";
+  const pickcode = "abc123456789";
+
+  it("generates and verifies valid HMAC stream token", async () => {
+    const token = await generateStreamToken(pickcode, secret, 3600);
+    expect(token).toBeDefined();
+    expect(token.includes(".")).toBe(true);
+
+    const isValid = await verifyStreamToken(pickcode, token, secret);
+    expect(isValid).toBe(true);
+  });
+
+  it("rejects token for different pickcode", async () => {
+    const token = await generateStreamToken(pickcode, secret, 3600);
+    const isValid = await verifyStreamToken("different_pickcode", token, secret);
+    expect(isValid).toBe(false);
+  });
+
+  it("rejects token with wrong secret", async () => {
+    const token = await generateStreamToken(pickcode, secret, 3600);
+    const isValid = await verifyStreamToken(pickcode, token, "wrong_secret");
+    expect(isValid).toBe(false);
+  });
+
+  it("rejects expired token", async () => {
+    // Expired 100 seconds ago
+    const token = await generateStreamToken(pickcode, secret, -100);
+    const isValid = await verifyStreamToken(pickcode, token, secret);
+    expect(isValid).toBe(false);
+  });
+
+  it("rejects malformed token strings", async () => {
+    expect(await verifyStreamToken(pickcode, "", secret)).toBe(false);
+    expect(await verifyStreamToken(pickcode, "invalid_no_dot", secret)).toBe(false);
+    expect(await verifyStreamToken(pickcode, "abc.def", secret)).toBe(false);
+  });
+
+  it("findMainVideoFile identifies largest legitimate video in 115 directory tree", async () => {
+    const client = new U115Client("test_cookie");
+
+    // Mock listFiles
+    vi.spyOn(client, "listFiles").mockImplementation(async (cid: string) => {
+      if (cid === "100") {
+        return [
+          { fid: "1", n: "最新发布页-免费福利.mp4", s: 5 * 1024 * 1024, pc: "junk_pc" }, // Junk ad
+          { fid: "2", n: "[Mikan] Frieren - 01.mkv", s: 1200 * 1024 * 1024, pc: "video1_pc" }, // Valid 1.2GB
+          { fid: "3", n: "Subtitle.ass", s: 50 * 1024, pc: "sub_pc" }, // Subtitle
+          { cid: "200", n: "SP", s: 0 }, // Subfolder
+        ];
+      }
+      if (cid === "200") {
+        return [
+          { fid: "4", n: "Frieren SP01.mp4", s: 300 * 1024 * 1024, pc: "sp_pc" }, // Valid 300MB
+        ];
+      }
+      return [];
+    });
+
+    const mainVideo = await client.findMainVideoFile("100");
+    expect(mainVideo).not.toBeNull();
+    expect(mainVideo?.fid).toBe("2");
+    expect(mainVideo?.name).toBe("[Mikan] Frieren - 01.mkv");
+    expect(mainVideo?.pickcode).toBe("video1_pc");
+    expect(mainVideo?.size).toBe(1200 * 1024 * 1024);
+  });
+
+  it("findMainVideoFile returns null when no valid video files exist", async () => {
+    const client = new U115Client("test_cookie");
+
+    vi.spyOn(client, "listFiles").mockResolvedValue([
+      { fid: "1", n: "readme.txt", s: 500, pc: "txt_pc" },
+      { fid: "2", n: "ad_video.mp4", s: 2 * 1024 * 1024, pc: "ad_pc" }, // Under 10MB
+    ]);
+
+    const result = await client.findMainVideoFile("100");
+    expect(result).toBeNull();
+  });
+
+  it("getVideoDownloadUrl handles successful response", async () => {
+    const client = new U115Client("test_cookie");
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      json: async () => ({
+        state: true,
+        file_url: "https://cdn.115.com/download/test.mp4",
+        file_name: "test.mp4",
+        file_size: 104857600,
+      }),
+    });
+    global.fetch = mockFetch;
+
+    const res = await client.getVideoDownloadUrl("test_pc");
+    expect(res.state).toBe(true);
+    expect(res.file_url).toBe("https://cdn.115.com/download/test.mp4");
+    expect(res.file_name).toBe("test.mp4");
+    expect(res.file_size).toBe(104857600);
+  });
+});
