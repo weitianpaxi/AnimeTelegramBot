@@ -20,7 +20,11 @@ import { renderClusterSelectionCard } from "./card";
 /**
  * Handles incoming text messages and commands from Telegram.
  */
-export async function handleMessage(message: TelegramMessage, env: Env): Promise<void> {
+export async function handleMessage(
+  message: TelegramMessage,
+  env: Env,
+  detectedHost?: string
+): Promise<void> {
   const tg = new TelegramService(env.TG_BOT_TOKEN);
   const storage = new StorageService(env.CONFIG_KV);
   const subService = new SubscriptionService(env.CONFIG_KV);
@@ -39,7 +43,7 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
   // 1. Priority Check: Direct magnet links (single or multiple)
   const magnetMatches = text.match(/magnet:\?xt=urn:btih:[a-zA-Z0-9]+[^\s]*/gi);
   if (magnetMatches && magnetMatches.length > 0) {
-    await handleDirectMagnetDownload(tg, storage, env, chatId, magnetMatches);
+    await handleDirectMagnetDownload(tg, storage, env, chatId, magnetMatches, detectedHost);
     return;
   }
 
@@ -57,7 +61,19 @@ export async function handleMessage(message: TelegramMessage, env: Env): Promise
 
   // Command: /status
   if (text === "/status") {
-    await handleStatusCommand(tg, storage, subService, chatId);
+    await handleStatusCommand(tg, storage, subService, chatId, env, detectedHost);
+    return;
+  }
+
+  // Command: /setdomain or /domain [域名]
+  if (
+    text === "/setdomain" ||
+    text === "/domain" ||
+    text.startsWith("/setdomain ") ||
+    text.startsWith("/domain ")
+  ) {
+    const rawDomain = text.replace(/^\/(setdomain|domain)\s*/, "").trim();
+    await handleSetDomainCommand(tg, storage, env, chatId, rawDomain, detectedHost);
     return;
   }
 
@@ -194,20 +210,84 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/delete 作品名\` — 从 115 中删除指定番剧目录并移除离线任务\n` +
     `• \`/setpath [路径]\` — 设置动漫番剧保存根目录（支持按钮点选或输入路径）\n` +
     `• \`/setmagnet [路径]\` — 设置磁力直下专属保存目录（支持按钮点选或输入路径）\n` +
+    `• \`/setdomain [域名]\` — 设置 Worker 串流播放域名（如需绑定独立自定义域名）\n` +
     `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
     `• \`/status\` — 检查 115 登录、保存目录与订阅状态\n` +
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
-    `• 直接发送 \`magnet:?xt=urn:btih:...\` — 自动秒推至磁力专属保存目录\n` +
+    `• 直接发送 \`magnet:?xt=urn:btih:...\` — 自动秒推至磁力专属保存目录并附带播放链接\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
     `💡 *使用示例：*\n` +
     `• \`/search 葬送的芙莉莲\` (选字幕组/清晰度/选集)\n` +
     `• \`/dl 猫与龙 LoliHouse\`\n` +
     `• \`/sub 败犬女主太多了\`\n` +
-    `• 直接粘贴多条磁链批量推送到 115\n\n` +
+    `• \`/setdomain bot.yourdomain.com\` (自定义串流域名)\n` +
+    `• 直接粘贴磁链推送到 115 并一键拉起 IINA / nPlayer 播放\n\n` +
     `✨ *特性说明：*\n` +
-    `支持磁力直下专属目录归档、多字幕组智能聚类、单集自选下载、Bangumi 权威元数据与 12 小时云端定时自动追更！`;
+    `支持磁力直下专属目录归档、多字幕组智能聚类、单集自选下载、IINA/nPlayer 串流直播、Bangumi 权威元数据与 12 小时云端定时自动追更！`;
 
   await tg.sendMessage(chatId, helpText);
+}
+
+async function handleSetDomainCommand(
+  tg: TelegramService,
+  storage: StorageService,
+  env: Env,
+  chatId: number | string,
+  rawDomain: string,
+  detectedHost?: string
+): Promise<void> {
+  const config = (await storage.getUserConfig()) || {
+    cookie: "",
+    updated_at: new Date().toISOString(),
+  };
+
+  const currentDomain = env.WORKER_DOMAIN || config.worker_domain || detectedHost || "未配置 (随请求自动识别)";
+
+  if (!rawDomain) {
+    await tg.sendMessage(
+      chatId,
+      `🌐 *Worker 串流播放域名设置*\n\n` +
+        `📍 *当前有效域名*：\`${currentDomain}\`\n\n` +
+        `💡 *说明与用法*：\n` +
+        `• 针对国内直连 \`workers.dev\` 可能会被网络阻断（ERR_CONNECTION_CLOSED）的情况，可在 Cloudflare Worker 控制台绑定您自己的自定义域名（如 \`bot.yourdomain.com\`）。\n` +
+        `• 绑定自定义域名后，发送指令即可生效：\n  \`/setdomain bot.yourdomain.com\`\n\n` +
+        `• 若要恢复为随请求自动检测域名，发送：\n  \`/setdomain auto\` 或 \`/setdomain reset\``,
+      { parse_mode: "Markdown" }
+    );
+    return;
+  }
+
+  if (rawDomain.toLowerCase() === "auto" || rawDomain.toLowerCase() === "reset") {
+    const updatedConfig: UserConfig = {
+      ...config,
+      worker_domain: detectedHost,
+      updated_at: new Date().toISOString(),
+    };
+    await storage.saveUserConfig(updatedConfig);
+    await tg.sendMessage(
+      chatId,
+      `🎉 *已恢复自动识别域名策略！*\n\n当前识别到的域名为：\`${detectedHost || "随请求动态获取"}\``,
+      { parse_mode: "Markdown" }
+    );
+    return;
+  }
+
+  const cleanDomain = rawDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "").trim();
+  const updatedConfig: UserConfig = {
+    ...config,
+    worker_domain: cleanDomain,
+    updated_at: new Date().toISOString(),
+  };
+
+  await storage.saveUserConfig(updatedConfig);
+
+  await tg.sendMessage(
+    chatId,
+    `🎉 *Worker 串流域名设置成功！*\n\n` +
+      `🌐 *自定义域名*：\`${cleanDomain}\`\n\n` +
+      `后续生成的 IINA、nPlayer 及网页播放直链将统一使用该域名：\n\`https://${cleanDomain}/play?...\``,
+    { parse_mode: "Markdown" }
+  );
 }
 
 async function handleLoginCommand(
@@ -250,7 +330,9 @@ async function handleStatusCommand(
   tg: TelegramService,
   storage: StorageService,
   subService: SubscriptionService,
-  chatId: number | string
+  chatId: number | string,
+  env?: Env,
+  detectedHost?: string
 ): Promise<void> {
   const config = await storage.getUserConfig();
   if (!config || !config.cookie) {
@@ -270,6 +352,7 @@ async function handleStatusCommand(
     const currentMagnetPath = config.magnet_root_path || "未独立配置 (默认动漫目录下「磁力下载」)";
     const currentMagnetCid = config.magnet_root_cid || currentAnimeCid;
     const currentSource: SourceType = (config.preferred_source as SourceType) || "auto";
+    const currentDomain = env?.WORKER_DOMAIN || config.worker_domain || detectedHost || "随请求自动识别";
 
     const sourceMap: Record<SourceType, string> = {
       auto: "🤖 智能多源聚合 (Mikan + DMHY)",
@@ -287,6 +370,7 @@ async function handleStatusCommand(
         `🕒 授权更新时间: ${updatedDate}\n` +
         `📁 动漫默认保存目录: \`${currentAnimePath}\` (CID: \`${currentAnimeCid}\`)\n` +
         `🧲 磁力直下保存目录: \`${currentMagnetPath}\` (CID: \`${config.magnet_root_cid || "自动"}\`)\n` +
+        `🌐 串流播放域名: \`${currentDomain}\`\n` +
         `🌐 数据源策略: *${sourceMap[currentSource]}*\n` +
         `🔔 活跃追更订阅: *${activeSubsCount}* 部 (总订阅: ${subs.length} 部)\n` +
         `⏰ 自动巡检策略: *每天 2 次（每 12 小时）*\n\n` +
@@ -891,7 +975,8 @@ async function handleDirectMagnetDownload(
   storage: StorageService,
   env: Env,
   chatId: number | string,
-  rawMagnets: string[]
+  rawMagnets: string[],
+  detectedHost?: string
 ): Promise<void> {
   const config = await storage.getUserConfig();
   if (!config || !config.cookie) {
@@ -983,7 +1068,8 @@ async function handleDirectMagnetDownload(
       const mainVideo = await client.findMainVideoFile(targetCid);
       if (mainVideo && mainVideo.pickcode) {
         const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-        const workerDomain = env.WORKER_DOMAIN || "115-anime-telegram-bot.workers.dev";
+        const workerDomain =
+          env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
         const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
         videoDetailText = `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n`;

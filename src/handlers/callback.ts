@@ -192,7 +192,8 @@ export async function renderFolderBrowser(
  */
 export async function handleCallback(
   callbackQuery: TelegramCallbackQuery,
-  env: Env
+  env: Env,
+  detectedHost?: string
 ): Promise<void> {
   const tg = new TelegramService(env.TG_BOT_TOKEN);
   const storage = new StorageService(env.CONFIG_KV);
@@ -918,7 +919,8 @@ export async function handleCallback(
           const mainVideo = await client.findMainVideoFile(cid);
           if (mainVideo && mainVideo.pickcode) {
             const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-            const workerDomain = env.WORKER_DOMAIN || "115-anime-telegram-bot.workers.dev";
+            const workerDomain =
+              env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
             const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
             videoDetailText = `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n`;
@@ -1058,7 +1060,8 @@ export async function handleCallback(
           const mainVideo = await client.findMainVideoFile(targetCid);
           if (mainVideo && mainVideo.pickcode) {
             const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-            const workerDomain = env.WORKER_DOMAIN || "115-anime-telegram-bot.workers.dev";
+            const workerDomain =
+              env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
             const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
             videoDetailText = `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n`;

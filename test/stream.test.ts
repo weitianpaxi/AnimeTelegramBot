@@ -100,4 +100,30 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(res.file_name).toBe("test.mp4");
     expect(res.file_size).toBe(104857600);
   });
+
+  it("StorageService updates worker_domain if empty", async () => {
+    const mockStore = new Map<string, string>();
+    const mockKv = {
+      get: vi.fn(async (key: string) => mockStore.get(key) || null),
+      put: vi.fn(async (key: string, val: string) => {
+        mockStore.set(key, val);
+      }),
+      delete: vi.fn(async (key: string) => {
+        mockStore.delete(key);
+      }),
+    } as any;
+
+    const { StorageService } = await import("../src/services/storage");
+    const storage = new StorageService(mockKv);
+
+    // Initial empty
+    await storage.updateWorkerDomainIfEmpty("bot.test-domain.com");
+    let cfg = await storage.getUserConfig();
+    expect(cfg?.worker_domain).toBe("bot.test-domain.com");
+
+    // Do not overwrite existing domain
+    await storage.updateWorkerDomainIfEmpty("other-domain.workers.dev");
+    cfg = await storage.getUserConfig();
+    expect(cfg?.worker_domain).toBe("bot.test-domain.com");
+  });
 });

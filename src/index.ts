@@ -11,6 +11,8 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
+    const detectedHost = request.headers.get("x-forwarded-host") || request.headers.get("host") || url.host;
+
     // 1. Direct streaming proxy endpoint (with Range support for IINA / nPlayer)
     if (url.pathname === "/stream") {
       return handleStreamRequest(request, env);
@@ -29,6 +31,7 @@ export default {
           service: "115 Anime Telegram Bot",
           version: "1.4.0",
           timestamp: new Date().toISOString(),
+          host: detectedHost,
         }),
         {
           status: 200,
@@ -38,20 +41,23 @@ export default {
     }
 
     try {
+      const storage = new StorageService(env.CONFIG_KV);
+      ctx.waitUntil(storage.updateWorkerDomainIfEmpty(detectedHost));
+
       const update = (await request.json()) as TelegramUpdate;
 
       if (update.callback_query) {
-        ctx.waitUntil(handleCallback(update.callback_query, env));
+        ctx.waitUntil(handleCallback(update.callback_query, env, detectedHost));
         return new Response("OK", { status: 200 });
       }
 
       if (update.message) {
-        ctx.waitUntil(handleMessage(update.message, env));
+        ctx.waitUntil(handleMessage(update.message, env, detectedHost));
         return new Response("OK", { status: 200 });
       }
 
       if (update.edited_message) {
-        ctx.waitUntil(handleMessage(update.edited_message, env));
+        ctx.waitUntil(handleMessage(update.edited_message, env, detectedHost));
         return new Response("OK", { status: 200 });
       }
 

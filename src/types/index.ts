@@ -21,6 +21,7 @@ export interface UserConfig {
   magnet_root_cid?: string;
   magnet_root_path?: string;
   preferred_source?: SourceType;
+  worker_domain?: string;
   updated_at: string;
 }
 

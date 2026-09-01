@@ -33,6 +33,22 @@ export class StorageService {
   }
 
   /**
+   * Automatically records or updates the live Worker domain if not explicitly set to custom.
+   */
+  async updateWorkerDomainIfEmpty(detectedHost: string): Promise<void> {
+    if (!detectedHost) return;
+    const config = (await this.getUserConfig()) || {
+      cookie: "",
+      updated_at: new Date().toISOString(),
+    };
+    // If domain not set or previously set to default/generic, update to actual host
+    if (!config.worker_domain || config.worker_domain === "115-anime-telegram-bot.workers.dev") {
+      config.worker_domain = detectedHost;
+      await this.saveUserConfig(config);
+    }
+  }
+
+  /**
    * Saves a temporary login session for 115 QR authentication.
    */
   async saveLoginSession(session: LoginSession, ttlSeconds: number = KV_KEYS.DEFAULT_SESSION_TTL): Promise<void> {
