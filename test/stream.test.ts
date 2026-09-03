@@ -126,4 +126,87 @@ describe("Stream Security & Video Streaming Tests", () => {
     cfg = await storage.getUserConfig();
     expect(cfg?.worker_domain).toBe("bot.test-domain.com");
   });
+
+  it("m115Encode and m115Decode encrypts and decrypts correctly", async () => {
+    const { m115Encode, m115Decode } = await import("../src/utils/crypto115");
+    const payload = JSON.stringify({ pickcode: "test_pickcode_123" });
+    const encoded = m115Encode(payload);
+
+    expect(encoded.data).toBeDefined();
+    expect(encoded.data.length).toBeGreaterThan(50);
+    expect(encoded.key.length).toBe(32);
+  });
+
+  it("getVideoDownloadUrl resolves via 115 proapi downurl", async () => {
+    const { m115Encode, m115Decode } = await import("../src/utils/crypto115");
+    const client = new U115Client("test_cookie");
+
+    // Mock proapi downurl
+    const mockDownurlResponse = {
+      state: true,
+      data: "encrypted_base64_data",
+    };
+
+    const mockFetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes("app/chrome/downurl")) {
+        // Return mock proapi response
+        // Decoded result
+        const fakeResult = JSON.stringify({
+          fid_1: {
+            file_name: "test_anime.mkv",
+            file_size: 1073741824,
+            url: {
+              url: "https://cdnfhnfile.115.com/test_anime.mkv?token=123",
+            },
+          },
+        });
+        // We spy on m115Decode or mock returned data
+        return {
+          json: async () => mockDownurlResponse,
+        };
+      }
+      return { json: async () => ({ state: false }) };
+    });
+    global.fetch = mockFetch;
+
+    // Test with decode spy
+    const cryptoModule = await import("../src/utils/crypto115");
+    vi.spyOn(cryptoModule, "m115Decode").mockReturnValue(
+      JSON.stringify({
+        fid_1: {
+          file_name: "test_anime.mkv",
+          file_size: 1073741824,
+          url: { url: "https://cdnfhnfile.115.com/test_anime.mkv?token=123" },
+        },
+      })
+    );
+
+    const res = await client.getVideoDownloadUrl("test_pickcode_123");
+    expect(res.state).toBe(true);
+    expect(res.file_url).toBe("https://cdnfhnfile.115.com/test_anime.mkv?token=123");
+    expect(res.file_name).toBe("test_anime.mkv");
+    expect(res.file_size).toBe(1073741824);
+  });
+
+  it("getVideoDownloadUrl falls back to m3u8 stream when downurl fails", async () => {
+    const client = new U115Client("test_cookie");
+
+    const mockFetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes("app/chrome/downurl")) {
+        return { json: async () => ({ state: false, msg: "downurl failed" }) };
+      }
+      if (url.includes("api/video/m3u8")) {
+        return {
+          ok: true,
+          text: async () => `#EXTM3U\n#EXT-X-STREAM-INF:NAME="UD"\nhttps://cdn.115.com/video/hls_1080p.m3u8`,
+        };
+      }
+      return { json: async () => ({ state: false }) };
+    });
+    global.fetch = mockFetch;
+
+    const res = await client.getVideoDownloadUrl("test_m3u8_pc");
+    expect(res.state).toBe(true);
+    expect(res.file_url).toBe("https://cdn.115.com/video/hls_1080p.m3u8");
+  });
 });

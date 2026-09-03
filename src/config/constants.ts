@@ -9,6 +9,8 @@ export const API_ENDPOINTS = {
   U115_NAV: "https://my.115.com/?ct=ajax&ac=nav",
   U115_FILES: "https://webapi.115.com/files",
   U115_FILES_DOWNLOAD: "https://webapi.115.com/files/download",
+  U115_CHROME_DOWNURL: "https://proapi.115.com/app/chrome/downurl",
+  U115_VIDEO_M3U8: "https://115.com/api/video/m3u8",
   U115_FILES_ADD: "https://webapi.115.com/files/add",
   U115_FILES_MOVE: "https://webapi.115.com/files/move",
   U115_FILES_EDIT: "https://webapi.115.com/files/edit",

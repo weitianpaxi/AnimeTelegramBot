@@ -13,6 +13,7 @@ import {
 } from "../types";
 import { evaluateFile, parseTitle } from "../utils/parser";
 import { BangumiService } from "./bangumi";
+import { m115Encode, m115Decode } from "../utils/crypto115";
 
 export class U115Client {
   private cookie: string;
@@ -863,6 +864,78 @@ export class U115Client {
     file_size?: number;
     error_msg?: string;
   }> {
+    // 1. First priority: proapi.115.com/app/chrome/downurl (115 官方原码直链接口)
+    try {
+      const tm = Math.floor(Date.now() / 1000);
+      const jsonData = JSON.stringify({ pickcode });
+      const encoded = m115Encode(jsonData, tm);
+      const body = `data=${encodeURIComponent(encoded.data)}`;
+
+      const res = await fetch(`${API_ENDPOINTS.U115_CHROME_DOWNURL}?t=${Date.now()}`, {
+        method: "POST",
+        headers: {
+          ...this.headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body,
+      });
+
+      const json: any = await res.json();
+      if (json && json.state && json.data) {
+        const decryptedTxt = m115Decode(json.data, encoded.key);
+        const data = JSON.parse(decryptedTxt);
+        const files: any[] = Object.values(data);
+        if (files.length > 0 && files[0]?.url?.url) {
+          return {
+            state: true,
+            file_url: files[0].url.url,
+            file_name: files[0].file_name,
+            file_size: files[0].file_size,
+          };
+        }
+      } else if (json && !json.state) {
+        console.warn(`[115 downurl] Failed for pickcode ${pickcode}:`, json.msg);
+      }
+    } catch (err: any) {
+      console.warn(`[115 downurl] Error for pickcode ${pickcode}:`, err?.message || err);
+    }
+
+    // 2. Second priority: 115.com/api/video/m3u8 (HLS 转码流播放接口)
+    try {
+      const m3u8Url = `${API_ENDPOINTS.U115_VIDEO_M3U8}/${encodeURIComponent(pickcode)}.m3u8`;
+      const res = await fetch(m3u8Url, {
+        headers: this.headers,
+      });
+
+      if (res.ok) {
+        const text = await res.text();
+        if (text.includes(".m3u8") || text.includes("#EXTM3U")) {
+          const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+          // 115 m3u8 definitions order: YH(原画) -> BD(4K) -> UD(1080P) -> HD(超清) -> SD(高清)
+          const defs = ['"YH"', '"BD"', '"UD"', '"HD"', '"SD"', '"3G"'];
+          for (const def of defs) {
+            const idx = lines.findIndex((l) => l.includes(def));
+            if (idx !== -1 && lines[idx + 1] && lines[idx + 1].startsWith("http")) {
+              return {
+                state: true,
+                file_url: lines[idx + 1],
+              };
+            }
+          }
+          const anyHttp = lines.find((l) => l.startsWith("http"));
+          if (anyHttp) {
+            return {
+              state: true,
+              file_url: anyHttp,
+            };
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[115 m3u8] Error for pickcode ${pickcode}:`, err?.message || err);
+    }
+
+    // 3. Third fallback: webapi.115.com/files/download
     try {
       const url = `${API_ENDPOINTS.U115_FILES_DOWNLOAD}?pickcode=${encodeURIComponent(pickcode)}`;
       const res = await fetch(url, {
@@ -879,7 +952,6 @@ export class U115Client {
         };
       }
 
-      // Check nested data format
       const nestedUrl = data?.data?.url?.url || data?.data?.file_url;
       if (nestedUrl) {
         return {
@@ -892,10 +964,10 @@ export class U115Client {
 
       return {
         state: false,
-        error_msg: data?.msg || data?.error || "未能获取到 115 视频直链",
+        error_msg: data?.msg || data?.error || "未能获取到 115 视频直链，请在 115 中确认该文件状态",
       };
     } catch (err: any) {
-      console.error(`[115 getVideoDownloadUrl] Error for pickcode ${pickcode}:`, err);
+      console.error(`[115 getVideoDownloadUrl] Final fallback error for pickcode ${pickcode}:`, err);
       return {
         state: false,
         error_msg: String(err?.message || err),
