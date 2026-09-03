@@ -78,6 +78,22 @@ export function cleanMagnet(raw: string): string {
 }
 
 /**
+ * Extracts display name (dn parameter) from magnet URI if present.
+ */
+export function extractMagnetDn(raw: string): string | undefined {
+  if (!raw) return undefined;
+  const match = raw.match(/[?&]dn=([^&?#\s]+)/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1].replace(/\+/g, " ")).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  return undefined;
+}
+
+/**
  * Parses anime release title to extract subtitle group, quality, language, and episode numbers.
  */
 export function parseTitle(rawTitle: string): ParsedTitleInfo {

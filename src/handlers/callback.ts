@@ -13,7 +13,7 @@ import { U115Client } from "../services/u115";
 import { BangumiService } from "../services/bangumi";
 import { SubscriptionScheduler } from "../services/scheduler";
 import { SearchSessionService } from "../services/searchSession";
-import { formatBytes } from "../utils/parser";
+import { extractMagnetDn, formatBytes } from "../utils/parser";
 import { generateStreamToken } from "../utils/security";
 import {
   renderClusterSelectionCard,
@@ -899,31 +899,38 @@ export async function handleCallback(
         const cleanStats = await client.cleanJunkAndEmptyFolders(cid);
 
         let cleanText = "";
-        if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-          cleanText =
-            `\n🧹 *智能清洗统计*：\n` +
-            `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
-            (cleanStats.deletedEmptyDirsCount > 0
-              ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
-              : "") +
-            `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-        } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
-          cleanText =
-            `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-        }
-
         let videoDetailText = "";
         const inlineButtons: InlineKeyboardButton[][] = [];
 
         if (pendingMagnets.length === 1) {
-          const mainVideo = await client.findMainVideoFile(cid);
-          if (mainVideo && mainVideo.pickcode) {
+          const taskHash = hashes[0];
+          const magnetDn = extractMagnetDn(pendingMagnets[0]);
+          const taskInfo = await client.findTaskVideoFile(taskHash, cid, magnetDn);
+
+          if (taskInfo.status === "completed" && taskInfo.video && taskInfo.video.pickcode) {
+            const cleanStats = await client.cleanJunkAndEmptyFolders(taskInfo.taskFolderCid || cid);
+            if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+              cleanText =
+                `\n🧹 *智能清洗统计*：\n` +
+                `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
+                (cleanStats.deletedEmptyDirsCount > 0
+                  ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
+                  : "") +
+                `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+            } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
+              cleanText =
+                `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+            }
+
+            const mainVideo = taskInfo.video;
             const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
             const workerDomain =
               env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
             const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
-            videoDetailText = `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n`;
+            videoDetailText =
+              `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n` +
+              `⚡ *状态*：*云端秒传/下载完成*，已智能清洗就绪\n`;
 
             inlineButtons.push([
               {
@@ -941,6 +948,18 @@ export async function handleCallback(
                 url: `${playBase}&player=web`,
               },
             ]);
+          } else if (taskInfo.status === "downloading") {
+            videoDetailText = `\n⏳ *任务状态*：*115 后台离线下载中* (${taskInfo.percentDone ?? 0}%)\n💡 提示：该资源非云端秒传，115 正在拉取数据，下载完成后即可直接播放。\n`;
+          } else if (taskInfo.status === "failed") {
+            videoDetailText = `\n⚠️ *任务状态*：*离线下载失败* (${taskInfo.error_msg || "未知错误"})\n`;
+          } else {
+            videoDetailText = `\n⏳ *任务状态*：*已加入 115 离线队列*，等待云端处理落地。\n`;
+          }
+        } else {
+          const cleanStats = await client.cleanJunkAndEmptyFolders(cid);
+          if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+            cleanText =
+              `\n🧹 *智能清洗统计*：已清理 ${cleanStats.deletedJunkCount} 个垃圾广告文件\n`;
           }
         }
 
@@ -956,9 +975,9 @@ export async function handleCallback(
         ]);
 
         const playTip =
-          pendingMagnets.length === 1 && inlineButtons.length > 1
+          inlineButtons.length > 2
             ? `\n\n🍿 *点击下方按钮可直接在 IINA / nPlayer 中串流播放！*`
-            : `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`;
+            : `\n\n💡 若任务处于后台下载中，下载完成后即可在对应目录观看。`;
 
         await tg.editMessageText(
           chatId,
@@ -1035,36 +1054,42 @@ export async function handleCallback(
       const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
 
       if (pushRes.state) {
-        // Wait for cloud initialization then clean
+        // Wait for cloud initialization then locate specific task
         await new Promise((resolve) => setTimeout(resolve, 2000));
-        const cleanStats = await client.cleanJunkAndEmptyFolders(targetCid);
 
         let cleanText = "";
-        if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-          cleanText =
-            `\n🧹 *智能清洗统计*：\n` +
-            `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
-            (cleanStats.deletedEmptyDirsCount > 0
-              ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
-              : "") +
-            `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-        } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
-          cleanText =
-            `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-        }
-
         let videoDetailText = "";
         const inlineButtons: InlineKeyboardButton[][] = [];
 
         if (pendingMagnets.length === 1) {
-          const mainVideo = await client.findMainVideoFile(targetCid);
-          if (mainVideo && mainVideo.pickcode) {
+          const taskHash = hashes[0];
+          const magnetDn = extractMagnetDn(pendingMagnets[0]);
+          const taskInfo = await client.findTaskVideoFile(taskHash, targetCid, magnetDn);
+
+          if (taskInfo.status === "completed" && taskInfo.video && taskInfo.video.pickcode) {
+            const cleanStats = await client.cleanJunkAndEmptyFolders(taskInfo.taskFolderCid || targetCid);
+            if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+              cleanText =
+                `\n🧹 *智能清洗统计*：\n` +
+                `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
+                (cleanStats.deletedEmptyDirsCount > 0
+                  ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
+                  : "") +
+                `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+            } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
+              cleanText =
+                `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
+            }
+
+            const mainVideo = taskInfo.video;
             const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
             const workerDomain =
               env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
             const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
-            videoDetailText = `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n`;
+            videoDetailText =
+              `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n` +
+              `⚡ *状态*：*云端秒传/下载完成*，已智能清洗就绪\n`;
 
             inlineButtons.push([
               {
@@ -1082,6 +1107,18 @@ export async function handleCallback(
                 url: `${playBase}&player=web`,
               },
             ]);
+          } else if (taskInfo.status === "downloading") {
+            videoDetailText = `\n⏳ *任务状态*：*115 后台离线下载中* (${taskInfo.percentDone ?? 0}%)\n💡 提示：该资源非云端秒传，115 正在拉取数据，下载完成后即可直接播放。\n`;
+          } else if (taskInfo.status === "failed") {
+            videoDetailText = `\n⚠️ *任务状态*：*离线下载失败* (${taskInfo.error_msg || "未知错误"})\n`;
+          } else {
+            videoDetailText = `\n⏳ *任务状态*：*已加入 115 离线队列*，等待云端处理落地。\n`;
+          }
+        } else {
+          const cleanStats = await client.cleanJunkAndEmptyFolders(targetCid);
+          if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
+            cleanText =
+              `\n🧹 *智能清洗统计*：已清理 ${cleanStats.deletedJunkCount} 个垃圾广告文件\n`;
           }
         }
 
@@ -1097,9 +1134,9 @@ export async function handleCallback(
         ]);
 
         const playTip =
-          pendingMagnets.length === 1 && inlineButtons.length > 1
+          inlineButtons.length > 2
             ? `\n\n🍿 *点击下方按钮可直接在 IINA / nPlayer 中串流播放！*`
-            : `\n\n💡 115 云端正在离线下载中，下载完成后可在该目录直接播放。`;
+            : `\n\n💡 若任务处于后台下载中，下载完成后即可在对应目录观看。`;
 
         await tg.editMessageText(
           chatId,

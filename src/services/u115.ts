@@ -857,6 +857,166 @@ export class U115Client {
   }
 
   /**
+   * Finds the video file belonging specifically to an offline task (by info_hash or task name).
+   * Prevents previous files in target directory from being mistakenly returned.
+   */
+  async findTaskVideoFile(
+    taskHash: string,
+    targetCid: string,
+    fallbackName?: string
+  ): Promise<{
+    status: "completed" | "downloading" | "failed" | "not_found";
+    percentDone?: number;
+    video?: {
+      fid: string;
+      name: string;
+      pickcode: string;
+      size: number;
+    };
+    taskFolderCid?: string;
+    error_msg?: string;
+  }> {
+    const hashClean = taskHash.trim().toLowerCase();
+
+    // 1. Fetch current offline tasks
+    const tasks = await this.getOfflineTasks();
+    const task = tasks.find((t) => {
+      const h = String(t.info_hash || "").toLowerCase();
+      if (h && h === hashClean) return true;
+      if (t.url && t.url.toLowerCase().includes(hashClean)) return true;
+      if (fallbackName && t.name) {
+        const cleanName = fallbackName.replace(/\.torrent$/i, "").toLowerCase();
+        if (t.name.toLowerCase().includes(cleanName) || cleanName.includes(t.name.toLowerCase())) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    if (task) {
+      if (task.status === -1) {
+        return {
+          status: "failed",
+          error_msg: task.error_msg || "115 离线下载失败",
+        };
+      }
+
+      const percent = typeof task.percentDone === "number" ? task.percentDone : 0;
+      if (task.status === 1 || task.status === 0 || percent < 100) {
+        return {
+          status: "downloading",
+          percentDone: percent,
+        };
+      }
+
+      // Completed task (status === 2 or percent === 100)
+      let taskFolderCid: string | undefined = undefined;
+      let video: { fid: string; name: string; pickcode: string; size: number } | null = null;
+      const fileId = task.file_id ? String(task.file_id) : "";
+
+      if (fileId && fileId !== "0" && fileId !== targetCid) {
+        // Check if fileId is a folder
+        const innerItems = await this.listFiles(fileId);
+        if (innerItems.length > 0) {
+          taskFolderCid = fileId;
+          video = await this.findMainVideoFile(taskFolderCid);
+        } else {
+          // Check if fileId is a direct file in targetCid
+          const targetItems = await this.listFiles(targetCid);
+          const matched = targetItems.find((it) => String(it.fid) === fileId || it.n === task.name);
+          if (matched && matched.fid) {
+            const pc = String(matched.pc || matched.pickcode || "");
+            if (pc) {
+              video = {
+                fid: String(matched.fid),
+                name: String(matched.n),
+                pickcode: pc,
+                size: typeof matched.s === "number" ? matched.s : 0,
+              };
+            }
+          }
+        }
+      }
+
+      // If video still not found, search targetCid strictly by task name
+      if (!video && task.name) {
+        const targetItems = await this.listFiles(targetCid);
+        const cleanTaskName = task.name.replace(/\.torrent$/i, "").toLowerCase();
+        const matched = targetItems.find((it) => {
+          const itName = String(it.n || "").toLowerCase();
+          return itName === cleanTaskName || itName.includes(cleanTaskName) || cleanTaskName.includes(itName);
+        });
+
+        if (matched) {
+          if (matched.cid) {
+            taskFolderCid = String(matched.cid);
+            video = await this.findMainVideoFile(taskFolderCid);
+          } else if (matched.fid) {
+            const pc = String(matched.pc || matched.pickcode || "");
+            if (pc) {
+              video = {
+                fid: String(matched.fid),
+                name: String(matched.n),
+                pickcode: pc,
+                size: typeof matched.s === "number" ? matched.s : 0,
+              };
+            }
+          }
+        }
+      }
+
+      return {
+        status: "completed",
+        percentDone: 100,
+        video: video || undefined,
+        taskFolderCid,
+      };
+    }
+
+    // 2. Fallback: if task not in offline task list (e.g. instant落地 without task entry),
+    // search targetCid ONLY by fallbackName
+    if (fallbackName) {
+      const cleanFallback = fallbackName.replace(/\.torrent$/i, "").toLowerCase();
+      const targetItems = await this.listFiles(targetCid);
+      const matched = targetItems.find((it) => {
+        const itName = String(it.n || "").toLowerCase();
+        return itName === cleanFallback || itName.includes(cleanFallback) || cleanFallback.includes(itName);
+      });
+
+      if (matched) {
+        if (matched.cid) {
+          const taskFolderCid = String(matched.cid);
+          const video = await this.findMainVideoFile(taskFolderCid);
+          return {
+            status: "completed",
+            percentDone: 100,
+            video: video || undefined,
+            taskFolderCid,
+          };
+        } else if (matched.fid) {
+          const pc = String(matched.pc || matched.pickcode || "");
+          if (pc) {
+            return {
+              status: "completed",
+              percentDone: 100,
+              video: {
+                fid: String(matched.fid),
+                name: String(matched.n),
+                pickcode: pc,
+                size: typeof matched.s === "number" ? matched.s : 0,
+              },
+            };
+          }
+        }
+      }
+    }
+
+    return {
+      status: "not_found",
+    };
+  }
+
+  /**
    * Fetches the direct CDN download / streaming URL for a given 115 pickcode.
    */
   async getVideoDownloadUrl(pickcode: string): Promise<{

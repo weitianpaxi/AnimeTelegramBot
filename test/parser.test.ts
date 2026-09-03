@@ -125,4 +125,15 @@ describe("Title Parser Utility", () => {
     expect(evaluateFile("sample.mp4", 15 * 1024 * 1024)).toBe("junk");
     expect(evaluateFile("movie_promo.mkv", 25 * 1024 * 1024)).toBe("junk");
   });
+
+  it("should extract dn parameter from magnet uri", async () => {
+    const { extractMagnetDn } = await import("../src/utils/parser");
+    const m = "magnet:?xt=urn:btih:cc72a03add8668a39139bae6d0af0ed4d8577908&dn=[javdb.com]cjod-342-C.torrent";
+    expect(extractMagnetDn(m)).toBe("[javdb.com]cjod-342-C.torrent");
+
+    const mEncoded = "magnet:?xt=urn:btih:123&dn=%E6%B5%8B%E8%AF%95%E8%A7%86%E9%A2%91.mp4";
+    expect(extractMagnetDn(mEncoded)).toBe("测试视频.mp4");
+
+    expect(extractMagnetDn("magnet:?xt=urn:btih:123")).toBeUndefined();
+  });
 });

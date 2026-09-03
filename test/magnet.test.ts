@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanMagnet } from "../src/utils/parser";
 import { StorageService } from "../src/services/storage";
 import { U115Client } from "../src/services/u115";
@@ -133,5 +133,91 @@ describe("Magnet Extraction and Direct Download Service", () => {
     expect(deletedFids).toContain("f5");
     expect(deletedFids).toContain("f6");
     expect(deletedFids).toContain("sub_dir_1");
+  });
+
+  it("findTaskVideoFile correctly identifies specific task and does not return older unrelated files", async () => {
+    const client = new U115Client("test_cookie");
+
+    // Mock getOfflineTasks returning task for cc72a03add8668a39139bae6d0af0ed4d8577908
+    vi.spyOn(client, "getOfflineTasks").mockResolvedValue([
+      {
+        info_hash: "cc72a03add8668a39139bae6d0af0ed4d8577908",
+        name: "cjod-342-C.torrent",
+        status: 2,
+        percentDone: 100,
+        file_id: "cid_cjod_subfolder",
+      },
+      {
+        info_hash: "older_hash_12345",
+        name: "sdmf-052.mp4",
+        status: 2,
+        percentDone: 100,
+        file_id: "fid_sdmf",
+      },
+    ]);
+
+    // Mock listFiles:
+    // When listing cid_cjod_subfolder: contains cjod-342-C.mp4
+    // When listing target root 100: contains cid_cjod_subfolder AND older sdmf-052.mp4 (7GB)
+    vi.spyOn(client, "listFiles").mockImplementation(async (cid: string) => {
+      if (cid === "cid_cjod_subfolder") {
+        return [
+          {
+            fid: "fid_cjod",
+            n: "cjod-342-C.mp4",
+            s: 2147483648,
+            pc: "pc_cjod_new",
+          },
+        ];
+      }
+      return [
+        {
+          cid: "cid_cjod_subfolder",
+          n: "cjod-342-C",
+        },
+        {
+          fid: "fid_sdmf",
+          n: "sdmf-052.mp4",
+          s: 7844488000,
+          pc: "pc_sdmf_old",
+        },
+      ];
+    });
+
+    const res = await client.findTaskVideoFile(
+      "cc72a03add8668a39139bae6d0af0ed4d8577908",
+      "100",
+      "[javdb.com]cjod-342-C.torrent"
+    );
+
+    expect(res.status).toBe("completed");
+    expect(res.video).toBeDefined();
+    // Must be the new video, NOT the older larger sdmf-052.mp4!
+    expect(res.video?.name).toBe("cjod-342-C.mp4");
+    expect(res.video?.pickcode).toBe("pc_cjod_new");
+    expect(res.taskFolderCid).toBe("cid_cjod_subfolder");
+  });
+
+  it("findTaskVideoFile reports downloading when task has not finished", async () => {
+    const client = new U115Client("test_cookie");
+
+    vi.spyOn(client, "getOfflineTasks").mockResolvedValue([
+      {
+        info_hash: "cc72a03add8668a39139bae6d0af0ed4d8577908",
+        name: "cjod-342-C.torrent",
+        status: 1,
+        percentDone: 45,
+      },
+    ]);
+
+    const res = await client.findTaskVideoFile(
+      "cc72a03add8668a39139bae6d0af0ed4d8577908",
+      "100",
+      "[javdb.com]cjod-342-C.torrent"
+    );
+
+    expect(res.status).toBe("downloading");
+    expect(res.percentDone).toBe(45);
+    expect(res.video).toBeUndefined();
   });
 });
