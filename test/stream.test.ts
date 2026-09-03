@@ -209,4 +209,38 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(res.state).toBe(true);
     expect(res.file_url).toBe("https://cdn.115.com/video/hls_1080p.m3u8");
   });
+
+  it("Worker routes /ts forward TS chunks correctly with 115 referer", async () => {
+    const worker = (await import("../src/index")).default;
+    const mockEnv = {
+      CONFIG_KV: {} as any,
+      TG_BOT_TOKEN: "test_token",
+      TG_ADMIN_ID: "123",
+    };
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      status: 200,
+      statusText: "OK",
+      headers: new Headers({ "Content-Type": "video/mp2t" }),
+      body: new ReadableStream(),
+    });
+    global.fetch = mockFetch;
+
+    const req = new Request("https://mybot.workers.dev/ts?u=https%3A%2F%2Fcpats01.115.com%2Ftest.ts%3Fu%3D123");
+    const res = await worker.fetch(req, mockEnv, {} as any);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("video/mp2t");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    // Verify 115 Referer header was sent to upstream
+    expect(mockFetch).toHaveBeenCalledWith(
+      "https://cpats01.115.com/test.ts?u=123",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Referer: "https://115.com/",
+          Origin: "https://115.com",
+        }),
+      })
+    );
+  });
 });

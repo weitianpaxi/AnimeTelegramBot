@@ -23,6 +23,8 @@ export class U115Client {
     this.cookie = cookie;
     this.headers = {
       "User-Agent": DEFAULT_USER_AGENT,
+      Origin: "https://115.com",
+      Referer: "https://115.com/",
       Cookie: this.cookie,
     };
   }
