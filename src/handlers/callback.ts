@@ -934,18 +934,18 @@ export async function handleCallback(
 
             inlineButtons.push([
               {
-                text: "🍎 IINA 播放 (Mac)",
+                text: "🍿 调起本地播放器 (自适应识别)",
+                url: playBase,
+              },
+            ]);
+            inlineButtons.push([
+              {
+                text: "🍎 IINA (Mac)",
                 url: `${playBase}&player=iina`,
               },
               {
                 text: "📱 nPlayer (iOS/安卓)",
                 url: `${playBase}&player=nplayer`,
-              },
-            ]);
-            inlineButtons.push([
-              {
-                text: "🌐 网页在线播放",
-                url: `${playBase}&player=web`,
               },
             ]);
           } else if (taskInfo.status === "downloading") {
@@ -1093,18 +1093,18 @@ export async function handleCallback(
 
             inlineButtons.push([
               {
-                text: "🍎 IINA 播放 (Mac)",
+                text: "🍿 调起本地播放器 (自适应识别)",
+                url: playBase,
+              },
+            ]);
+            inlineButtons.push([
+              {
+                text: "🍎 IINA (Mac)",
                 url: `${playBase}&player=iina`,
               },
               {
                 text: "📱 nPlayer (iOS/安卓)",
                 url: `${playBase}&player=nplayer`,
-              },
-            ]);
-            inlineButtons.push([
-              {
-                text: "🌐 网页在线播放",
-                url: `${playBase}&player=web`,
               },
             ]);
           } else if (taskInfo.status === "downloading") {

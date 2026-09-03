@@ -243,4 +243,68 @@ describe("Stream Security & Video Streaming Tests", () => {
       })
     );
   });
+
+  it("Worker routes /play adapts to User-Agent without web video player or hls.js", async () => {
+    const worker = (await import("../src/index")).default;
+    const mockEnv = {
+      CONFIG_KV: {} as any,
+      TG_BOT_TOKEN: "test_token",
+      TG_ADMIN_ID: "123",
+    };
+
+    // Test macOS
+    const macReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+      },
+    });
+    const macRes = await worker.fetch(macReq, mockEnv, {} as any);
+    expect(macRes.status).toBe(200);
+    const macHtml = await macRes.text();
+    // Must NOT contain web video player or hls.js
+    expect(macHtml).not.toContain("<video");
+    expect(macHtml).not.toContain("hls.min.js");
+    // Must contain macOS tailored players
+    expect(macHtml).toContain("macOS");
+    expect(macHtml).toContain("IINA");
+    expect(macHtml).toContain("iina://weblink");
+    expect(macHtml).toContain("Infuse");
+    expect(macHtml).toContain("复制通用串流直链");
+
+    // Test Windows
+    const winReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
+    });
+    const winRes = await worker.fetch(winReq, mockEnv, {} as any);
+    const winHtml = await winRes.text();
+    expect(winHtml).toContain("Windows");
+    expect(winHtml).toContain("PotPlayer");
+    expect(winHtml).toContain("potplayer://");
+
+    // Test iOS
+    const iosReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+      },
+    });
+    const iosRes = await worker.fetch(iosReq, mockEnv, {} as any);
+    const iosHtml = await iosRes.text();
+    expect(iosHtml).toContain("iOS");
+    expect(iosHtml).toContain("nPlayer");
+    expect(iosHtml).toContain("nplayer-");
+
+    // Test Android
+    const androidReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36",
+      },
+    });
+    const androidRes = await worker.fetch(androidReq, mockEnv, {} as any);
+    const androidHtml = await androidRes.text();
+    expect(androidHtml).toContain("Android");
+    expect(androidHtml).toContain("nPlayer");
+    expect(androidHtml).toContain("MX Player");
+  });
 });

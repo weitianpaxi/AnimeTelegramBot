@@ -242,120 +242,379 @@ async function handleTsSegmentRequest(request: Request, env: Env): Promise<Respo
 }
 
 /**
- * Handles interactive player launcher web page with Hls.js cross-browser video player.
+ * Detects client OS/platform from User-Agent string.
+ */
+function detectClientPlatform(ua: string): "mac" | "ios" | "android" | "windows" | "other" {
+  const s = (ua || "").toLowerCase();
+  if (/iphone|ipad|ipod/i.test(s)) return "ios";
+  if (/android/i.test(s)) return "android";
+  if (/macintosh|mac os x/i.test(s)) return "mac";
+  if (/windows/i.test(s)) return "windows";
+  return "other";
+}
+
+/**
+ * Handles interactive player launcher web page tailored by User-Agent.
+ * Invokes native desktop/mobile media players directly.
  */
 async function handlePlayRequest(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const pickcode = url.searchParams.get("p") || url.searchParams.get("pickcode") || "";
   const token = url.searchParams.get("sign") || url.searchParams.get("token") || "";
-  const player = (url.searchParams.get("player") || "web").toLowerCase();
+  const player = (url.searchParams.get("player") || "").toLowerCase();
   const name = url.searchParams.get("n") || "115 视频流";
 
   if (!pickcode || !token) {
     return new Response("Missing parameters", { status: 400 });
   }
 
-  // Stream URL
+  // Stream URL & Deep Links
   const streamUrl = `https://${url.host}/stream?p=${encodeURIComponent(pickcode)}&sign=${encodeURIComponent(token)}`;
-  const iinaUrl = `iina://weblink?url=${encodeURIComponent(streamUrl)}`;
-  const nplayerUrl = `nplayer-${streamUrl}`;
-  const vlcUrl = `vlc://${streamUrl}`;
-  const vod115Url = `https://115vod.com/?hls=1&pickcode=${encodeURIComponent(pickcode)}`;
+  const cleanRawStreamUrl = streamUrl.replace(/^https?:\/\//, "");
+
+  const schemes = {
+    iina: `iina://weblink?url=${encodeURIComponent(streamUrl)}`,
+    nplayer: `nplayer-${streamUrl}`,
+    infuse: `infuse://open?url=${encodeURIComponent(streamUrl)}`,
+    vlc: `vlc://${cleanRawStreamUrl}`,
+    potplayer: `potplayer://${streamUrl}`,
+    mxplayer: `intent:${streamUrl}#Intent;type=video/*;package=com.mxtech.videoplayer.ad;end`,
+  };
 
   let targetSchemeUrl = "";
-  if (player === "iina") {
-    targetSchemeUrl = iinaUrl;
-  } else if (player === "nplayer") {
-    targetSchemeUrl = nplayerUrl;
-  } else if (player === "vlc") {
-    targetSchemeUrl = vlcUrl;
-  }
+  if (player === "iina") targetSchemeUrl = schemes.iina;
+  else if (player === "nplayer") targetSchemeUrl = schemes.nplayer;
+  else if (player === "vlc") targetSchemeUrl = schemes.vlc;
+  else if (player === "infuse") targetSchemeUrl = schemes.infuse;
+  else if (player === "potplayer") targetSchemeUrl = schemes.potplayer;
+
+  // Platform detection via User-Agent header
+  const userAgent = request.headers.get("user-agent") || "";
+  const platform = detectClientPlatform(userAgent);
+
+  const platformMeta = {
+    mac: {
+      name: "macOS",
+      badge: "🖥️ 检测到系统：macOS",
+      primaryPlayer: { name: "IINA", icon: "🍎", url: schemes.iina, tag: "Mac 首选推荐", desc: "原生现代播放器，画质与硬解极佳" },
+      secondaryPlayers: [
+        { name: "Infuse", icon: "🔮", url: schemes.infuse, tag: "海报墙", desc: "Apple 生态专业影音播放器" },
+        { name: "VLC", icon: "🟧", url: schemes.vlc, tag: "经典开源", desc: "全格式通用跨平台播放器" },
+      ],
+    },
+    ios: {
+      name: "iOS / iPadOS",
+      badge: "📱 检测到系统：iOS / iPadOS",
+      primaryPlayer: { name: "nPlayer", icon: "📱", url: schemes.nplayer, tag: "iOS 推荐", desc: "手机平板高清硬解神器，支持手势控制" },
+      secondaryPlayers: [
+        { name: "Infuse", icon: "🔮", url: schemes.infuse, tag: "高画质", desc: "全格式支持，Dolby Vision / HDR 适配" },
+        { name: "VLC", icon: "🟧", url: schemes.vlc, tag: "通用免费", desc: "免费无广告播放器" },
+      ],
+    },
+    android: {
+      name: "Android",
+      badge: "🤖 检测到系统：Android",
+      primaryPlayer: { name: "nPlayer", icon: "📱", url: schemes.nplayer, tag: "安卓首选", desc: "强大网络串流与硬解性能" },
+      secondaryPlayers: [
+        { name: "MX Player", icon: "🎬", url: schemes.mxplayer, tag: "老牌强解", desc: "安卓老牌知名解码播放器" },
+        { name: "VLC", icon: "🟧", url: schemes.vlc, tag: "开源无广", desc: "官方开源客户端" },
+      ],
+    },
+    windows: {
+      name: "Windows",
+      badge: "🪟 检测到系统：Windows",
+      primaryPlayer: { name: "PotPlayer", icon: "⚡", url: schemes.potplayer, tag: "Win 推荐", desc: "Windows 最强万能播放器，极速渲染" },
+      secondaryPlayers: [
+        { name: "VLC", icon: "🟧", url: schemes.vlc, tag: "轻量开源", desc: "纯净开源播放器，无需额外解码包" },
+      ],
+    },
+    other: {
+      name: "通用设备",
+      badge: "🌐 通用设备",
+      primaryPlayer: { name: "VLC", icon: "🟧", url: schemes.vlc, tag: "通用播放", desc: "跨平台开源播放器" },
+      secondaryPlayers: [],
+    },
+  }[platform];
 
   const html = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>播放视频 - ${name}</title>
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.7/dist/hls.min.js"></script>
+  <title>唤起本地播放器 - ${name}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 90vh; margin: 0; }
-    .card { background: #1e293b; border-radius: 16px; padding: 28px; max-width: 600px; width: 100%; box-shadow: 0 10px 25px rgba(0,0,0,0.5); text-align: center; }
-    h1 { font-size: 18px; margin-bottom: 8px; color: #38bdf8; word-break: break-all; }
-    p { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
-    .video-container { position: relative; width: 100%; border-radius: 12px; overflow: hidden; background: #000; margin-bottom: 20px; aspect-ratio: 16/9; display: flex; align-items: center; justify-content: center; }
-    video { width: 100%; height: 100%; object-fit: contain; }
-    .btn-group { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
-    .btn { display: inline-block; padding: 13px 18px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 14px; transition: all 0.2s ease; cursor: pointer; border: none; }
-    .btn-iina { background: #0284c7; color: #fff; }
-    .btn-iina:hover { background: #0369a1; }
-    .btn-nplayer { background: #10b981; color: #fff; }
-    .btn-nplayer:hover { background: #059669; }
-    .btn-vlc { background: #f97316; color: #fff; }
-    .btn-vlc:hover { background: #ea580c; }
-    .btn-115vod { background: #6366f1; color: #fff; }
-    .btn-115vod:hover { background: #4f46e5; }
-    .btn-copy { background: #334155; color: #cbd5e1; }
-    .btn-copy:hover { background: #475569; }
-    .status-msg { font-size: 13px; color: #64748b; margin-top: 8px; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #090d16;
+      color: #f1f5f9;
+      padding: 24px 16px;
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .container {
+      max-width: 520px;
+      width: 100%;
+      background: #131c2e;
+      border: 1px solid #1e293b;
+      border-radius: 20px;
+      padding: 28px 24px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+      text-align: center;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      background: #1e293b;
+      color: #38bdf8;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1.4;
+      margin: 0 0 16px 0;
+      color: #ffffff;
+      word-break: break-all;
+    }
+    .tip {
+      font-size: 13px;
+      color: #94a3b8;
+      margin-bottom: 24px;
+    }
+    .player-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .player-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-radius: 14px;
+      text-decoration: none;
+      color: inherit;
+      transition: all 0.2s ease;
+      cursor: pointer;
+      text-align: left;
+    }
+    .player-card.primary {
+      background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
+      color: #ffffff;
+      box-shadow: 0 6px 16px rgba(37,99,235,0.35);
+    }
+    .player-card.primary:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 22px rgba(37,99,235,0.5);
+    }
+    .player-card.secondary {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #f1f5f9;
+    }
+    .player-card.secondary:hover {
+      background: #273549;
+      border-color: #475569;
+      transform: translateY(-1px);
+    }
+    .player-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .player-icon {
+      font-size: 26px;
+      line-height: 1;
+    }
+    .player-title {
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .player-desc {
+      font-size: 12px;
+      opacity: 0.8;
+      margin-top: 2px;
+    }
+    .player-tag {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.2);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .player-card.secondary .player-tag {
+      background: #334155;
+      color: #94a3b8;
+    }
+    .btn-copy {
+      width: 100%;
+      padding: 13px;
+      background: #1e293b;
+      border: 1px dashed #475569;
+      border-radius: 12px;
+      color: #cbd5e1;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: all 0.2s ease;
+    }
+    .btn-copy:hover {
+      background: #273549;
+      border-color: #38bdf8;
+      color: #38bdf8;
+    }
+    details {
+      margin-top: 18px;
+      text-align: left;
+    }
+    summary {
+      font-size: 13px;
+      color: #64748b;
+      cursor: pointer;
+      text-align: center;
+      list-style: none;
+      user-select: none;
+      transition: color 0.2s;
+    }
+    summary:hover { color: #94a3b8; }
+    .other-players {
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mini-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: #0d131f;
+      border-radius: 10px;
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 13px;
+    }
+    .mini-card:hover { background: #1a2333; color: #fff; }
+    #toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(100px);
+      background: #10b981;
+      color: #fff;
+      padding: 10px 20px;
+      border-radius: 9999px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+      transition: transform 0.3s ease;
+      z-index: 100;
+    }
+    #toast.show { transform: translateX(-50%) translateY(0); }
   </style>
 </head>
 <body>
-  <div class="card">
+  <div class="container">
+    <div class="badge" id="platformBadge">${platformMeta.badge}</div>
     <h1>🎬 ${name}</h1>
-    <p>支持网页直接播放或一键唤起本地高清播放器：</p>
-    <div class="video-container">
-      <video id="videoPlayer" controls autoplay preload="auto" playsinline></video>
-    </div>
-    <div class="btn-group">
-      <a href="${iinaUrl}" class="btn btn-iina">🍎 在 IINA 中播放 (Mac 推荐)</a>
-      <a href="${nplayerUrl}" class="btn btn-nplayer">📱 在 nPlayer 中播放 (iOS / Android)</a>
-      <a href="${vlcUrl}" class="btn btn-vlc">🟧 在 VLC 中播放</a>
-      <a href="${vod115Url}" target="_blank" class="btn btn-115vod">🌐 115 官方网页直放 (备用通道)</a>
-      <button onclick="navigator.clipboard.writeText('${streamUrl}').then(() => alert('✅ 直链已复制到剪贴板！'))" class="btn btn-copy">📋 复制通用播放串流直链</button>
-    </div>
-    <div id="statusMsg" class="status-msg">正在加载视频流...</div>
-  </div>
-  <script>
-    const video = document.getElementById('videoPlayer');
-    const statusMsg = document.getElementById('statusMsg');
-    const streamUrl = '${streamUrl}';
+    <div class="tip">请点击下方按钮直接调起本地高清播放器：</div>
 
-    function initPlayer() {
-      if (Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-        });
-        hls.loadSource(streamUrl);
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, function() {
-          statusMsg.innerText = '✅ 视频已就绪，正在缓冲播放';
-        });
-        hls.on(Hls.Events.ERROR, function(event, data) {
-          if (data.fatal) {
-            statusMsg.innerText = '⚠️ 网页播放缓冲中... 可点击上方按钮唤起本地播放器播放';
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              hls.startLoad();
-            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-              hls.recoverMediaError();
-            }
-          }
-        });
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = streamUrl;
-        statusMsg.innerText = '✅ 原生播放器已就绪';
+    <div class="player-list" id="platformPlayerList">
+      <!-- Primary Player -->
+      <a href="${platformMeta.primaryPlayer.url}" class="player-card primary" id="primaryBtn">
+        <div class="player-info">
+          <span class="player-icon">${platformMeta.primaryPlayer.icon}</span>
+          <div>
+            <div class="player-title">${platformMeta.primaryPlayer.name}</div>
+            <div class="player-desc">${platformMeta.primaryPlayer.desc}</div>
+          </div>
+        </div>
+        <span class="player-tag">${platformMeta.primaryPlayer.tag}</span>
+      </a>
+
+      <!-- Secondary Players -->
+      ${platformMeta.secondaryPlayers
+        .map(
+          (p) => `
+      <a href="${p.url}" class="player-card secondary">
+        <div class="player-info">
+          <span class="player-icon">${p.icon}</span>
+          <div>
+            <div class="player-title">${p.name}</div>
+            <div class="player-desc">${p.desc}</div>
+          </div>
+        </div>
+        <span class="player-tag">${p.tag}</span>
+      </a>`
+        )
+        .join("")}
+    </div>
+
+    <!-- Copy URL -->
+    <button class="btn-copy" id="copyBtn">
+      <span>📋</span> 复制通用串流直链 (手动粘贴到任意播放器)
+    </button>
+
+    <!-- Collapsible Other Platforms -->
+    <details>
+      <summary>👇 查看其他操作系统播放器协议</summary>
+      <div class="other-players">
+        <a href="${schemes.iina}" class="mini-card"><span>🍎 IINA (Mac)</span> <span>iina://</span></a>
+        <a href="${schemes.nplayer}" class="mini-card"><span>📱 nPlayer (iOS / Android)</span> <span>nplayer-</span></a>
+        <a href="${schemes.infuse}" class="mini-card"><span>🔮 Infuse (Apple 全家桶)</span> <span>infuse://</span></a>
+        <a href="${schemes.potplayer}" class="mini-card"><span>⚡ PotPlayer (Windows)</span> <span>potplayer://</span></a>
+        <a href="${schemes.mxplayer}" class="mini-card"><span>🎬 MX Player (Android)</span> <span>intent://</span></a>
+        <a href="${schemes.vlc}" class="mini-card"><span>🟧 VLC (全平台通用)</span> <span>vlc://</span></a>
+      </div>
+    </details>
+  </div>
+
+  <div id="toast">✅ 串流地址已成功复制到剪贴板！</div>
+
+  <script>
+    const streamUrl = "${streamUrl}";
+
+    // Copy Button Handler
+    document.getElementById('copyBtn').addEventListener('click', function() {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(streamUrl).then(showToast);
       } else {
-        video.src = streamUrl;
+        const input = document.createElement('textarea');
+        input.value = streamUrl;
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand('copy');
+        document.body.removeChild(input);
+        showToast();
       }
+    });
+
+    function showToast() {
+      const toast = document.getElementById('toast');
+      toast.classList.add('show');
+      setTimeout(() => toast.classList.remove('show'), 2500);
     }
 
-    initPlayer();
-
-    if ("${targetSchemeUrl}" !== "") {
+    // Auto-invoke if explicit player is requested
+    const targetScheme = "${targetSchemeUrl}";
+    if (targetScheme) {
       setTimeout(() => {
-        window.location.href = "${targetSchemeUrl}";
-      }, 500);
+        window.location.href = targetScheme;
+      }, 300);
     }
   </script>
 </body>
