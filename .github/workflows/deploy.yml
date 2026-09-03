@@ -30,6 +30,8 @@ jobs:
           KV_NAMESPACE_ID_SECRET: ${{ secrets.KV_NAMESPACE_ID }}
           TG_ADMIN_ID_VAR: ${{ vars.TG_ADMIN_ID }}
           TG_ADMIN_ID_SECRET: ${{ secrets.TG_ADMIN_ID }}
+          CUSTOM_DOMAINS_VAR: ${{ vars.CUSTOM_DOMAINS }}
+          CUSTOM_DOMAINS_SECRET: ${{ secrets.CUSTOM_DOMAINS }}
         run: |
           API_TOKEN="${CLOUDFLARE_API_TOKEN_SECRET:-$CF_API_TOKEN_SECRET}"
           ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID_SECRET:-$CF_ACCOUNT_ID_SECRET}"
@@ -63,6 +65,19 @@ jobs:
             sed -e "s/<YOUR_KV_NAMESPACE_ID>/$KV_ID/g" \
                 -e "s/YOUR_TELEGRAM_USER_ID/$TG_ID/g" \
                 wrangler.example.toml > wrangler.toml
+
+            # Support custom domain routes from GitHub secret/var
+            DOMAINS="${CUSTOM_DOMAINS_VAR:-$CUSTOM_DOMAINS_SECRET}"
+            if [ -n "$DOMAINS" ]; then
+              echo "" >> wrangler.toml
+              echo "routes = [" >> wrangler.toml
+              IFS=',' read -ra DOM_ARRAY <<< "$DOMAINS"
+              for d in "${DOM_ARRAY[@]}"; do
+                clean_d=$(echo "$d" | xargs)
+                echo "  { pattern = \"$clean_d\", custom_domain = true }," >> wrangler.toml
+              done
+              echo "]" >> wrangler.toml
+            fi
           fi
 
       - name: Deploy Worker

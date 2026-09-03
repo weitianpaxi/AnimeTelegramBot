@@ -77,6 +77,42 @@ export async function handleMessage(
     return;
   }
 
+  // Command: /setwebhook [url]
+  if (text === "/setwebhook" || text.startsWith("/setwebhook ")) {
+    const rawUrl = text.replace(/^\/setwebhook\s*/, "").trim();
+    const targetWebhook = rawUrl || "https://api.weitianshu.me/webhook";
+    const res = await tg.setWebhook(targetWebhook);
+    if (res.ok) {
+      await tg.sendMessage(
+        chatId,
+        `✅ *Telegram Webhook 已成功迁移！*\n\n` +
+          `🔗 *新 Webhook 统一入口*：\`${targetWebhook}\`\n` +
+          `🌐 *主 API 域名*：\`api.weitianshu.me\`\n` +
+          `🎬 *流媒体播放域名*：\`play.weitianshu.me\``
+      );
+    } else {
+      await tg.sendMessage(chatId, `❌ Webhook 切换失败：${res.description || "未知错误"}`);
+    }
+    return;
+  }
+
+  // Command: /webhookinfo
+  if (text === "/webhookinfo") {
+    const info = await tg.getWebhookInfo();
+    const infoText =
+      info.ok && info.result
+        ? `📡 *Telegram Webhook 状态*：\n` +
+          `• 🔗 URL: \`${info.result.url || "未设置"}\`\n` +
+          `• 📦 待处理 Update 数: *${info.result.pending_update_count ?? 0}*\n` +
+          `• ⚡ 自定义证书: *${info.result.has_custom_certificate ? "是" : "否"}*\n` +
+          (info.result.last_error_message
+            ? `• ⚠️ 最近报错: \`${info.result.last_error_message}\`\n`
+            : `• ✨ 状态: *正常运转中*\n`)
+        : `❌ 获取 Webhook 信息失败：${info.description || "未知错误"}`;
+    await tg.sendMessage(chatId, infoText);
+    return;
+  }
+
   // Command: /source [auto|mikan|dmhy]
   if (text === "/source" || text.startsWith("/source ")) {
     const rawArg = text.replace(/^\/source\s*/, "").trim().toLowerCase();
@@ -211,8 +247,10 @@ async function sendHelpMessage(tg: TelegramService, chatId: number | string): Pr
     `• \`/setpath [路径]\` — 设置动漫番剧保存根目录（支持按钮点选或输入路径）\n` +
     `• \`/setmagnet [路径]\` — 设置磁力直下专属保存目录（支持按钮点选或输入路径）\n` +
     `• \`/setdomain [域名]\` — 设置 Worker 串流播放域名（如需绑定独立自定义域名）\n` +
+    `• \`/setwebhook [url]\` — 将 Telegram Webhook 一键切换至统一入口 (默认 api.weitianshu.me)\n` +
+    `• \`/webhookinfo\` — 查看当前 Webhook 运行状态与待处理 Update 数\n` +
     `• \`/source [auto|mikan|dmhy]\` — 配置动漫检索数据源\n` +
-    `• \`/status\` — 检查 115 登录、保存目录与订阅状态\n` +
+    `• \`/status\` — 检查 115 登录、域名、保存目录与订阅状态\n` +
     `• \`/login\` — 获取 115 登录二维码并扫码绑定\n` +
     `• 直接发送 \`magnet:?xt=urn:btih:...\` — 自动秒推至磁力专属保存目录并附带播放链接\n` +
     `• 直接发送 \`作品名 [字幕组]\` — 快速触发检索与下载\n\n` +
@@ -370,7 +408,9 @@ async function handleStatusCommand(
         `🕒 授权更新时间: ${updatedDate}\n` +
         `📁 动漫默认保存目录: \`${currentAnimePath}\` (CID: \`${currentAnimeCid}\`)\n` +
         `🧲 磁力直下保存目录: \`${currentMagnetPath}\` (CID: \`${config.magnet_root_cid || "自动"}\`)\n` +
-        `🌐 串流播放域名: \`${currentDomain}\`\n` +
+        `🔗 统一 API 入口: \`https://api.weitianshu.me\`\n` +
+        `🎬 流媒体直链入口: \`https://play.weitianshu.me\`\n` +
+        `🌐 活跃解析域名: \`${currentDomain}\`\n` +
         `🌐 数据源策略: *${sourceMap[currentSource]}*\n` +
         `🔔 活跃追更订阅: *${activeSubsCount}* 部 (总订阅: ${subs.length} 部)\n` +
         `⏰ 自动巡检策略: *每天 2 次（每 12 小时）*\n\n` +

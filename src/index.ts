@@ -28,21 +28,71 @@ export default {
       return handleTsSegmentRequest(request, env);
     }
 
-    // Health check and root info
+    // 4. Safe webhook setup helper (requires secret=TG_BOT_TOKEN)
+    if (url.pathname === "/setwebhook") {
+      const secret = url.searchParams.get("secret");
+      if (secret === env.TG_BOT_TOKEN) {
+        const { TelegramService } = await import("./services/telegram");
+        const tg = new TelegramService(env.TG_BOT_TOKEN);
+        const webhookUrl = url.searchParams.get("url") || `https://${detectedHost}/webhook`;
+        const res = await tg.setWebhook(webhookUrl);
+        return new Response(JSON.stringify({ target: webhookUrl, result: res }, null, 2), {
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    // 5. Safe webhook inspection helper
+    if (url.pathname === "/webhookinfo") {
+      const secret = url.searchParams.get("secret");
+      if (secret === env.TG_BOT_TOKEN) {
+        const { TelegramService } = await import("./services/telegram");
+        const tg = new TelegramService(env.TG_BOT_TOKEN);
+        const info = await tg.getWebhookInfo();
+        return new Response(JSON.stringify(info, null, 2), {
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        });
+      }
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    // 6. Unified API Info & Health check endpoint (GET /, /status, /api)
+    if (url.pathname === "/" || url.pathname === "/status" || url.pathname === "/api") {
+      if (request.method !== "POST") {
+        const isApiHost = detectedHost.includes("api.weitianshu.me");
+        const playHost = isApiHost ? "play.weitianshu.me" : detectedHost;
+
+        return new Response(
+          JSON.stringify(
+            {
+              status: "online",
+              service: "115 Anime Telegram Bot API",
+              version: "1.5.0",
+              timestamp: new Date().toISOString(),
+              host: detectedHost,
+              endpoints: {
+                api: `https://${detectedHost}/`,
+                webhook: `https://${detectedHost}/webhook`,
+                play: `https://${playHost}/play`,
+                stream: `https://${playHost}/stream`,
+                status: `https://${detectedHost}/status`,
+              },
+            },
+            null,
+            2
+          ),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
+    }
+
+    // Telegram webhook handler (POST / or POST /webhook)
     if (request.method !== "POST") {
-      return new Response(
-        JSON.stringify({
-          status: "online",
-          service: "115 Anime Telegram Bot",
-          version: "1.4.0",
-          timestamp: new Date().toISOString(),
-          host: detectedHost,
-        }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }
-      );
+      return new Response("Method Not Allowed", { status: 405 });
     }
 
     try {

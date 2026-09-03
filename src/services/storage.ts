@@ -41,9 +41,9 @@ export class StorageService {
       cookie: "",
       updated_at: new Date().toISOString(),
     };
-    // If domain not set or previously set to default/generic, update to actual host
-    if (!config.worker_domain || config.worker_domain === "115-anime-telegram-bot.workers.dev") {
-      config.worker_domain = detectedHost;
+    // If domain not set or previously set to default/generic workers.dev, upgrade to custom domain
+    if (!config.worker_domain || config.worker_domain.includes("workers.dev")) {
+      config.worker_domain = detectedHost.includes("weitianshu.me") ? "play.weitianshu.me" : detectedHost;
       await this.saveUserConfig(config);
     }
   }

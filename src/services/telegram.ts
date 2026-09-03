@@ -137,4 +137,34 @@ export class TelegramService {
       return false;
     }
   }
+
+  /**
+   * Sets or updates the Telegram Bot Webhook URL.
+   */
+  async setWebhook(webhookUrl: string, secretToken?: string): Promise<{ ok: boolean; description?: string }> {
+    try {
+      const body: Record<string, any> = { url: webhookUrl };
+      if (secretToken) body.secret_token = secretToken;
+      const res = await fetch(`${this.apiBase}/setWebhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as any;
+    } catch (err: any) {
+      return { ok: false, description: err?.message || String(err) };
+    }
+  }
+
+  /**
+   * Gets the current Telegram Bot Webhook info.
+   */
+  async getWebhookInfo(): Promise<any> {
+    try {
+      const res = await fetch(`${this.apiBase}/getWebhookInfo`);
+      return (await res.json()) as any;
+    } catch (err: any) {
+      return { ok: false, description: err?.message || String(err) };
+    }
+  }
 }
