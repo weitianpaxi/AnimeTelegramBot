@@ -43,6 +43,39 @@ export class TelegramService {
   }
 
   /**
+   * Sends a message and returns the sent message's message_id if successful.
+   */
+  async sendMessageGetId(
+    chatId: number | string,
+    text: string,
+    options: SendMessageOptions = { parse_mode: "Markdown" }
+  ): Promise<number | null> {
+    try {
+      const res = await fetch(`${this.apiBase}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: options.parse_mode,
+          reply_markup: options.reply_markup,
+          disable_web_page_preview: options.disable_web_page_preview,
+        }),
+      });
+
+      if (!res.ok) {
+        console.error("Failed to sendMessageGetId:", await res.text());
+        return null;
+      }
+      const data: any = await res.json();
+      return data?.result?.message_id || null;
+    } catch (err) {
+      console.error("Error in sendMessageGetId:", err);
+      return null;
+    }
+  }
+
+  /**
    * Sends a photo (e.g. 115 login QR code) to the specified Telegram chat.
    */
   async sendPhoto(

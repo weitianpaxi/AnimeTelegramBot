@@ -102,17 +102,17 @@ export default {
       const update = (await request.json()) as TelegramUpdate;
 
       if (update.callback_query) {
-        ctx.waitUntil(handleCallback(update.callback_query, env, detectedHost));
+        ctx.waitUntil(handleCallback(update.callback_query, env, detectedHost, ctx));
         return new Response("OK", { status: 200 });
       }
 
       if (update.message) {
-        ctx.waitUntil(handleMessage(update.message, env, detectedHost));
+        ctx.waitUntil(handleMessage(update.message, env, detectedHost, ctx));
         return new Response("OK", { status: 200 });
       }
 
       if (update.edited_message) {
-        ctx.waitUntil(handleMessage(update.edited_message, env, detectedHost));
+        ctx.waitUntil(handleMessage(update.edited_message, env, detectedHost, ctx));
         return new Response("OK", { status: 200 });
       }
 

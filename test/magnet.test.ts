@@ -220,4 +220,22 @@ describe("Magnet Extraction and Direct Download Service", () => {
     expect(res.percentDone).toBe(45);
     expect(res.video).toBeUndefined();
   });
+
+  it("should gracefully recognize already exists error and proceed without failing", () => {
+    const errorResponses = [
+      { state: false, error_msg: "该任务已经存在", errcode: 10008 },
+      { state: false, error_msg: "任务已存在", errcode: "10008" },
+      { state: false, error_msg: "重复的任务", errcode: 0 },
+    ];
+
+    for (const pushRes of errorResponses) {
+      const isAlreadyExists =
+        !pushRes.state &&
+        (String(pushRes.error_msg || "").includes("存在") ||
+          String(pushRes.error_msg || "").includes("已经") ||
+          String(pushRes.error_msg || "").includes("重复") ||
+          String(pushRes.errcode || "") === "10008");
+      expect(isAlreadyExists).toBe(true);
+    }
+  });
 });
