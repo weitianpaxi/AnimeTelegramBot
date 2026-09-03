@@ -55,9 +55,24 @@ src/
 ├── config/
 │   └── constants.ts        # 全局常量、API 端点、默认 UA 与 KV 键名定义
 ├── handlers/
-│   ├── callback.ts         # Telegram 内联按钮 (Callback Query) 路由器与交互处理
+│   ├── callback.ts         # Telegram 内联按钮总路由器
 │   ├── card.ts             # 交互式多版本聚类卡片与选集面板 UI 渲染器
-│   └── message.ts          # Telegram 文本消息与 Slash 指令总分发器
+│   ├── message.ts          # Telegram 文本消息与 Slash 指令总分发器
+│   ├── stream.ts           # 本地播放器拉起落地页 (自适应 UA) 与 M3U8/TS 切片反向代理
+│   ├── callbacks/          # 专注回调子模块 (按业务领域拆分)
+│   │   ├── browser.ts      # 目录树浏览、点选与快速创建「磁力下载」目录
+│   │   ├── cluster.ts      # 多版本选卡、选集菜单、单集下载与订阅回跳
+│   │   ├── login.ts        # 115 扫码状态轮询与凭证绑定
+│   │   ├── magnet.ts       # 磁力离线进度实时刷新与任务撤销
+│   │   ├── organize.ts     # 媒体库整理与番剧删除确认操作
+│   │   ├── settings.ts     # 数据源偏好切换
+│   │   └── subscription.ts # 追更订阅列表展示、暂停/恢复、取消与快速订阅
+│   └── messages/           # 专注指令子模块 (按业务领域拆分)
+│       ├── anime.ts        # /search, /dl 动漫检索与下载
+│       ├── magnet.ts       # 磁力直接发送处理、40秒短轮询、/setmagnet, /checkmag
+│       ├── organize.ts     # /organize, /delete, /setpath 媒体库管理
+│       ├── subscription.ts # /sub, /unsub, /subs, /checksub 追更订阅管理
+│       └── system.ts       # /start, /help, /login, /status, /setdomain, /source
 ├── services/
 │   ├── aggregator.ts       # 智能多源聚合搜索服务 (Mikan + DMHY)
 │   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据与真实季度图谱推导服务
@@ -67,7 +82,13 @@ src/
 │   ├── storage.ts          # 用户配置与 115 扫码登录会话 KV 服务
 │   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD 与状态机)
 │   ├── telegram.ts         # Telegram Bot API 交互封装
-│   ├── u115.ts             # 115 网盘核心客户端 (扫码登录、目录树、离线、整理重命名、清理删除)
+│   ├── u115.ts             # 115 网盘门面客户端 (Facade，对外保持完全向后兼容)
+│   ├── u115/               # 115 核心功能模块化拆分
+│   │   ├── auth.ts         # 扫码登录全流程与用户信息接口
+│   │   ├── fs.ts           # 目录树创建、递归路径解析与文件增删移改
+│   │   ├── offline.ts      # 离线任务提交、删除、任务列表与视频文件精确定位
+│   │   ├── organize.ts     # 媒体库规范重命名、广告杂鱼清理、番剧彻底清理
+│   │   └── stream.ts       # 原画直链 (Chrome downurl) 与 HLS M3U8 解析
 │   └── providers/
 │       ├── dmhy.ts         # 动漫花园 (DMHY) RSS 解析器与去重
 │       └── mikan.ts        # 蜜柑计划 (Mikan) 结构化 XML RSS 解析器与 Base32 磁链转换
@@ -79,8 +100,10 @@ src/
 │   ├── subscription.ts     # 追更订阅数据模型与巡检结果类型
 │   └── telegram.ts         # Telegram Update, Message, CallbackQuery 类型
 ├── utils/
-│   └── parser.ts           # 标题正则解析器、Base32 转 Hex 转换器、容量格式化
-└── index.ts                # Cloudflare Worker 主入口 (fetch Webhook + scheduled Cron)
+│   ├── crypto115.ts        # 115 API 加密与解密工具
+│   ├── parser.ts           # 标题正则解析器、Base32 转 Hex 转换器、容量格式化
+│   └── security.ts         # HMAC 安全签名与防盗链 Token 校验
+└── index.ts                # Cloudflare Worker 纯净主入口 (路由派发 + scheduled Cron)
 ```
 
 ---
