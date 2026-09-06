@@ -43,13 +43,59 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     );
   }
 
-  // Support 302 redirect mode for players that follow redirects
-  const mode = url.searchParams.get("mode") || url.searchParams.get("redirect");
-  if (mode === "redirect" || mode === "302" || mode === "1") {
-    return Response.redirect(videoRes.file_url, 302);
+  // Mode: default to "direct" (302 redirect directly to 115 high-speed CDN, zero Worker bandwidth)
+  // Only reverse proxy through Worker if explicitly requested via mode=proxy
+  const mode = (url.searchParams.get("mode") || url.searchParams.get("redirect") || "direct").toLowerCase();
+  const isM3u8 = videoRes.file_url.includes(".m3u8");
+
+  // 1. Direct Mode for video files (.mkv, .mp4, etc.): 302 Found redirect to 115 CDN
+  if (mode !== "proxy" && !isM3u8) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: videoRes.file_url,
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "*",
+        "Cache-Control": "private, no-cache, no-store, must-revalidate",
+      },
+    });
   }
 
-  // Forward Range header if requested by IINA / nPlayer / browser
+  // 2. Direct Mode for HLS M3U8: rewrite relative TS chunks to absolute 115 CDN URLs
+  if (isM3u8 && mode !== "proxy") {
+    const upstreamHeaders: Record<string, string> = {
+      "User-Agent": DEFAULT_USER_AGENT,
+      Origin: "https://115.com",
+      Referer: "https://115.com/",
+      Cookie: config.cookie,
+    };
+    const upstreamRes = await fetch(videoRes.file_url, {
+      headers: upstreamHeaders,
+    });
+    const text = await upstreamRes.text();
+    const baseUrl = new URL(videoRes.file_url);
+    const lines = text.split("\n");
+    const rewrittenLines = lines.map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        return line;
+      }
+      return new URL(trimmed, baseUrl).href;
+    });
+
+    const responseHeaders = new Headers();
+    responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+    responseHeaders.set("Access-Control-Allow-Origin", "*");
+    responseHeaders.set("Access-Control-Allow-Headers", "*");
+    responseHeaders.set("Cache-Control", "no-cache");
+
+    return new Response(rewrittenLines.join("\n"), {
+      status: 200,
+      headers: responseHeaders,
+    });
+  }
+
+  // 3. Fallback: Full Reverse Proxy Mode (only when ?mode=proxy is explicitly set)
   const rangeHeader = request.headers.get("Range");
   const upstreamHeaders: Record<string, string> = {
     "User-Agent": DEFAULT_USER_AGENT,
@@ -66,12 +112,12 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
   });
 
   const contentType = upstreamRes.headers.get("Content-Type") || "";
-  const isM3u8 =
-    videoRes.file_url.includes(".m3u8") ||
+  const isUpstreamM3u8 =
+    isM3u8 ||
     contentType.includes("mpegurl") ||
     contentType.includes("application/x-mpegURL");
 
-  if (isM3u8) {
+  if (isUpstreamM3u8) {
     const text = await upstreamRes.text();
     const baseUrl = new URL(videoRes.file_url);
     const lines = text.split("\n");
@@ -455,7 +501,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
   <div class="container">
     <div class="badge" id="platformBadge">${platformMeta.badge}</div>
     <h1>🎬 ${name}</h1>
-    <div class="tip">请点击下方按钮直接调起本地高清播放器：</div>
+    <div class="tip">⚡ 302 直连 115 国内高速机房，零中转跑满本地带宽：</div>
 
     <div class="player-list" id="platformPlayerList">
       <!-- Primary Player -->
@@ -490,7 +536,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
 
     <!-- Copy URL -->
     <button class="btn-copy" id="copyBtn">
-      <span>📋</span> 复制通用串流直链 (手动粘贴到任意播放器)
+      <span>📋</span> 复制通用串流直链 (302直连115高速CDN，拖拽秒开)
     </button>
 
     <!-- Collapsible Other Platforms -->

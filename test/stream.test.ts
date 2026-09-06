@@ -307,4 +307,77 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(androidHtml).toContain("nPlayer");
     expect(androidHtml).toContain("MX Player");
   });
+
+  it("handleStreamRequest returns 302 redirect by default for direct media files", async () => {
+    const { handleStreamRequest } = await import("../src/handlers/stream");
+    const { generateStreamToken } = await import("../src/utils/security");
+    const mockPickcode = "pc_test_direct";
+    const secret = "test_bot_token_secret_123456";
+    const token = await generateStreamToken(mockPickcode, secret, 3600);
+
+    const mockKv = {
+      get: vi.fn().mockResolvedValue(JSON.stringify({ cookie: "UID=test; CID=test" })),
+      put: vi.fn(),
+      delete: vi.fn(),
+    } as any;
+    const mockEnv = {
+      CONFIG_KV: mockKv,
+      TG_BOT_TOKEN: secret,
+    } as any;
+
+    const { U115Client } = await import("../src/services/u115");
+    vi.spyOn(U115Client.prototype, "getVideoDownloadUrl").mockResolvedValue({
+      state: true,
+      file_url: "https://cdnfhnfile.115.com/test_movie.mkv?token=abc",
+      file_name: "test_movie.mkv",
+      file_size: 2147483648,
+    });
+
+    const req = new Request(`https://play.example.com/stream?p=${mockPickcode}&sign=${token}`);
+    const res = await handleStreamRequest(req, mockEnv);
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("https://cdnfhnfile.115.com/test_movie.mkv?token=abc");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+
+  it("handleStreamRequest supports mode=proxy when explicitly requested", async () => {
+    const { handleStreamRequest } = await import("../src/handlers/stream");
+    const { generateStreamToken } = await import("../src/utils/security");
+    const mockPickcode = "pc_test_proxy";
+    const secret = "test_bot_token_secret_123456";
+    const token = await generateStreamToken(mockPickcode, secret, 3600);
+
+    const mockKv = {
+      get: vi.fn().mockResolvedValue(JSON.stringify({ cookie: "UID=test; CID=test" })),
+      put: vi.fn(),
+      delete: vi.fn(),
+    } as any;
+    const mockEnv = {
+      CONFIG_KV: mockKv,
+      TG_BOT_TOKEN: secret,
+    } as any;
+
+    const { U115Client } = await import("../src/services/u115");
+    vi.spyOn(U115Client.prototype, "getVideoDownloadUrl").mockResolvedValue({
+      state: true,
+      file_url: "https://cdnfhnfile.115.com/test_movie.mkv?token=abc",
+      file_name: "test_movie.mkv",
+      file_size: 2147483648,
+    });
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      status: 200,
+      statusText: "OK",
+      headers: new Headers({ "Content-Type": "video/x-matroska" }),
+      body: new ReadableStream(),
+    });
+    global.fetch = mockFetch;
+
+    const req = new Request(`https://play.example.com/stream?p=${mockPickcode}&sign=${token}&mode=proxy`);
+    const res = await handleStreamRequest(req, mockEnv);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+  });
 });
