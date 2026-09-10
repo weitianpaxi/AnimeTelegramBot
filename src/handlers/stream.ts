@@ -77,7 +77,23 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     const upstreamRes = await fetch(videoRes.file_url, {
       headers: upstreamHeaders,
     });
+
+    if (!upstreamRes.ok) {
+      console.error(`[M3U8 Upstream] Failed to fetch playlist (${upstreamRes.status}): ${videoRes.file_url}`);
+      return new Response(`Failed to fetch m3u8 playlist: ${upstreamRes.statusText}`, {
+        status: upstreamRes.status,
+      });
+    }
+
     const text = await upstreamRes.text();
+    if (!text.includes("#EXTM3U")) {
+      console.error(`[M3U8 Upstream] Invalid playlist content: ${text.slice(0, 200)}`);
+      return new Response(`Invalid m3u8 playlist: ${text.slice(0, 200)}`, {
+        status: 502,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+
     const baseUrl = new URL(videoRes.file_url);
     const lines = text.split("\n");
     const rewrittenLines = lines.map((line) => {

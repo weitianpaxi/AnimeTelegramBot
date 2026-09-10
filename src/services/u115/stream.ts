@@ -57,8 +57,14 @@ export async function getVideoDownloadUrl(
   // 2. Second priority: 115.com/api/video/m3u8
   try {
     const m3u8Url = `${API_ENDPOINTS.U115_VIDEO_M3U8}/${encodeURIComponent(pickcode)}.m3u8`;
+    const m3u8Headers: Record<string, string> = {
+      ...(client.getHeaders() as Record<string, string>),
+    };
+    if (customUa) {
+      m3u8Headers["User-Agent"] = customUa;
+    }
     const res = await fetch(m3u8Url, {
-      headers: client.getHeaders(),
+      headers: m3u8Headers,
     });
 
     if (res.ok) {
@@ -91,8 +97,14 @@ export async function getVideoDownloadUrl(
   // 3. Third fallback: webapi.115.com/files/download
   try {
     const url = `${API_ENDPOINTS.U115_FILES_DOWNLOAD}?pickcode=${encodeURIComponent(pickcode)}`;
+    const downloadHeaders: Record<string, string> = {
+      ...(client.getHeaders() as Record<string, string>),
+    };
+    if (customUa) {
+      downloadHeaders["User-Agent"] = customUa;
+    }
     const res = await fetch(url, {
-      headers: client.getHeaders(),
+      headers: downloadHeaders,
     });
     const data: any = await res.json();
 
