@@ -6,6 +6,7 @@ import { InlineKeyboardButton } from "../../types/telegram";
 import { cleanMagnet, extractMagnetDn, formatBytes } from "../../utils/parser";
 import { generateStreamToken } from "../../utils/security";
 import { renderFolderBrowser } from "../callback";
+import { getPlayDomain } from "../stream";
 
 export async function handleDirectMagnetDownload(
   tg: TelegramService,
@@ -121,8 +122,7 @@ export async function handleDirectMagnetDownload(
 
         const mainVideo = taskInfo.video;
         const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-        const workerDomain =
-          env.WORKER_DOMAIN || config.worker_domain || detectedHost || "play.weitianshu.me";
+        const workerDomain = getPlayDomain(env, config, detectedHost);
         const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
         videoDetailText =
@@ -272,8 +272,7 @@ export async function pollMagnetTaskUntilComplete(
 
         const mainVideo = taskInfo.video;
         const token = await generateStreamToken(mainVideo.pickcode, env?.TG_BOT_TOKEN || "");
-        const workerDomain =
-          env?.WORKER_DOMAIN || detectedHost || "play.weitianshu.me";
+        const workerDomain = getPlayDomain(env, null, detectedHost);
         const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
         const inlineButtons: InlineKeyboardButton[][] = [

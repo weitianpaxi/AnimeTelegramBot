@@ -4,6 +4,7 @@ import { TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
 import { formatBytes } from "../../utils/parser";
 import { generateStreamToken } from "../../utils/security";
+import { getPlayDomain } from "../stream";
 
 export async function handleDelTaskCallback(
   tg: TelegramService,
@@ -80,8 +81,7 @@ export async function handleCheckMagnetTaskCallback(
 
     const mainVideo = taskInfo.video;
     const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-    const workerDomain =
-      env.WORKER_DOMAIN || config.worker_domain || detectedHost || "play.weitianshu.me";
+    const workerDomain = getPlayDomain(env, config, detectedHost);
     const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
     const inlineButtons: InlineKeyboardButton[][] = [

@@ -4,6 +4,7 @@ import { TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
 import { extractMagnetDn, formatBytes } from "../../utils/parser";
 import { generateStreamToken } from "../../utils/security";
+import { getPlayDomain } from "../stream";
 
 export async function renderFolderBrowser(
   client: U115Client,
@@ -223,8 +224,7 @@ export async function handleSelectMagDirCallback(
 
           const mainVideo = taskInfo.video;
           const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-          const workerDomain =
-            env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
+          const workerDomain = getPlayDomain(env, config, detectedHost);
           const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
           videoDetailText =
@@ -397,8 +397,7 @@ export async function handleSetMagQuickCallback(
 
           const mainVideo = taskInfo.video;
           const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-          const workerDomain =
-            env.WORKER_DOMAIN || config.worker_domain || detectedHost || "115-anime-telegram-bot.workers.dev";
+          const workerDomain = getPlayDomain(env, config, detectedHost);
           const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
 
           videoDetailText =

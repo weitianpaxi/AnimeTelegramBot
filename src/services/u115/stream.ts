@@ -4,7 +4,8 @@ import type { U115Client } from "../u115";
 
 export async function getVideoDownloadUrl(
   client: U115Client,
-  pickcode: string
+  pickcode: string,
+  customUa?: string
 ): Promise<{
   state: boolean;
   file_url?: string;
@@ -19,12 +20,17 @@ export async function getVideoDownloadUrl(
     const encoded = m115Encode(jsonData, tm);
     const body = `data=${encodeURIComponent(encoded.data)}`;
 
+    const reqHeaders: Record<string, string> = {
+      ...(client.getHeaders() as Record<string, string>),
+      "Content-Type": "application/x-www-form-urlencoded",
+    };
+    if (customUa) {
+      reqHeaders["User-Agent"] = customUa;
+    }
+
     const res = await fetch(`${API_ENDPOINTS.U115_CHROME_DOWNURL}?t=${Date.now()}`, {
       method: "POST",
-      headers: {
-        ...client.getHeaders(),
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
+      headers: reqHeaders,
       body,
     });
 

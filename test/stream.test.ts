@@ -380,4 +380,64 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Accept-Ranges")).toBe("bytes");
   });
+
+  it("getPlayDomain correctly prioritizes custom domain over workers.dev", async () => {
+    const { getPlayDomain } = await import("../src/handlers/stream");
+
+    // 1. Env takes highest precedence
+    expect(getPlayDomain({ WORKER_DOMAIN: "play.weitianshu.me" }, { worker_domain: "other.com" }, "api.com")).toBe("play.weitianshu.me");
+
+    // 2. Ignores env if it's workers.dev and config has custom
+    expect(getPlayDomain({ WORKER_DOMAIN: "bot.workers.dev" }, { worker_domain: "play.custom.com" }, "other.com")).toBe("play.custom.com");
+
+    // 3. User config from KV
+    expect(getPlayDomain({}, { worker_domain: "custom.domain.com" }, "bot.workers.dev")).toBe("custom.domain.com");
+
+    // 4. Detected host with api. gets converted to play.
+    expect(getPlayDomain({}, {}, "api.weitianshu.me")).toBe("play.weitianshu.me");
+
+    // 5. Detected host non-api custom domain
+    expect(getPlayDomain({}, {}, "myplay.site.com")).toBe("myplay.site.com");
+
+    // 6. If detected host is workers.dev, falls back to default play.weitianshu.me
+    expect(getPlayDomain({}, {}, "115-anime.workers.dev")).toBe("play.weitianshu.me");
+
+    // 7. Complete empty fallback
+    expect(getPlayDomain()).toBe("play.weitianshu.me");
+  });
+
+  it("handleStreamRequest forwards client User-Agent to getVideoDownloadUrl", async () => {
+    const { handleStreamRequest } = await import("../src/handlers/stream");
+    const { generateStreamToken } = await import("../src/utils/security");
+    const mockPickcode = "pc_ua_test";
+    const secret = "test_bot_token_secret_123456";
+    const token = await generateStreamToken(mockPickcode, secret, 3600);
+
+    const mockKv = {
+      get: vi.fn().mockResolvedValue(JSON.stringify({ cookie: "UID=test; CID=test" })),
+      put: vi.fn(),
+      delete: vi.fn(),
+    } as any;
+    const mockEnv = {
+      CONFIG_KV: mockKv,
+      TG_BOT_TOKEN: secret,
+    } as any;
+
+    const { U115Client } = await import("../src/services/u115");
+    const spy = vi.spyOn(U115Client.prototype, "getVideoDownloadUrl").mockResolvedValue({
+      state: true,
+      file_url: "https://cdnfhnfile.115.com/movie.mkv",
+      file_name: "movie.mkv",
+      file_size: 1000,
+    });
+
+    const playerUa = "IINA/1.3.5 (macOS)";
+    const req = new Request(`https://play.weitianshu.me/stream?p=${mockPickcode}&sign=${token}`, {
+      headers: { "User-Agent": playerUa },
+    });
+    const res = await handleStreamRequest(req, mockEnv);
+
+    expect(res.status).toBe(302);
+    expect(spy).toHaveBeenCalledWith(mockPickcode, playerUa);
+  });
 });

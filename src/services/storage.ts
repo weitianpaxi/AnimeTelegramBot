@@ -41,9 +41,14 @@ export class StorageService {
       cookie: "",
       updated_at: new Date().toISOString(),
     };
-    // If domain not set or previously set to default/generic workers.dev, upgrade to custom domain
-    if (!config.worker_domain || config.worker_domain.includes("workers.dev")) {
-      config.worker_domain = detectedHost.includes("weitianshu.me") ? "play.weitianshu.me" : detectedHost;
+    // Only upgrade to custom domain; never downgrade a custom domain or persist workers.dev
+    if (detectedHost.includes("weitianshu.me")) {
+      if (config.worker_domain !== "play.weitianshu.me") {
+        config.worker_domain = "play.weitianshu.me";
+        await this.saveUserConfig(config);
+      }
+    } else if (!detectedHost.includes("workers.dev") && (!config.worker_domain || config.worker_domain.includes("workers.dev"))) {
+      config.worker_domain = detectedHost;
       await this.saveUserConfig(config);
     }
   }

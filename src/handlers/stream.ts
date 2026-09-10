@@ -29,9 +29,14 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     return new Response("115 account not configured. Please use /login first.", { status: 401 });
   }
 
-  // Get 115 direct video CDN URL (via proapi downurl or m3u8)
+  // Extract client User-Agent from incoming request (e.g. IINA, PotPlayer, nPlayer, VLC)
+  // CRITICAL: 115 Chrome downurl signs the download link specifically against the User-Agent!
+  // If downurl is requested with Chrome UA, but the player follows 302 redirect with its own player UA,
+  // 115 CDN returns 403 Forbidden ("invalid signature"), causing players to hang indefinitely!
+  // By passing client UA into downurl, 115 signs for that player UA, enabling instant 206 Partial Content playback!
+  const clientUa = request.headers.get("User-Agent") || DEFAULT_USER_AGENT;
   const client = new U115Client(config.cookie);
-  const videoRes = await client.getVideoDownloadUrl(pickcode);
+  const videoRes = await client.getVideoDownloadUrl(pickcode, clientUa);
   if (!videoRes.state || !videoRes.file_url) {
     return new Response(
       `Failed to resolve 115 video URL: ${videoRes.error_msg || "Unknown error"}.\n` +
@@ -64,7 +69,7 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
   // 2. Direct Mode for HLS M3U8: rewrite relative TS chunks to absolute 115 CDN URLs
   if (isM3u8 && mode !== "proxy") {
     const upstreamHeaders: Record<string, string> = {
-      "User-Agent": DEFAULT_USER_AGENT,
+      "User-Agent": clientUa,
       Origin: "https://115.com",
       Referer: "https://115.com/",
       Cookie: config.cookie,
@@ -98,7 +103,7 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
   // 3. Fallback: Full Reverse Proxy Mode (only when ?mode=proxy is explicitly set)
   const rangeHeader = request.headers.get("Range");
   const upstreamHeaders: Record<string, string> = {
-    "User-Agent": DEFAULT_USER_AGENT,
+    "User-Agent": clientUa,
     Origin: "https://115.com",
     Referer: "https://115.com/",
     Cookie: config.cookie,
@@ -210,6 +215,42 @@ export async function handleTsSegmentRequest(request: Request, env: Env): Promis
 }
 
 /**
+ * Unifies play/streaming domain resolution.
+ * Prioritizes custom play domain over any workers.dev or API domain.
+ */
+export function getPlayDomain(
+  env?: Partial<Env>,
+  config?: { worker_domain?: string } | null,
+  detectedHost?: string
+): string {
+  // 1. Explicit env configuration takes precedence (e.g. play.weitianshu.me)
+  if (env?.WORKER_DOMAIN && !env.WORKER_DOMAIN.includes("workers.dev")) {
+    return env.WORKER_DOMAIN;
+  }
+  // 2. User dynamic config from KV (/setdomain) if it's not workers.dev
+  if (config?.worker_domain && !config.worker_domain.includes("workers.dev")) {
+    return config.worker_domain;
+  }
+  // 3. Fallback to env.WORKER_DOMAIN if set even if workers.dev
+  if (env?.WORKER_DOMAIN) {
+    return env.WORKER_DOMAIN;
+  }
+  // 4. Detected host if it's a custom domain
+  if (detectedHost && !detectedHost.includes("workers.dev")) {
+    if (detectedHost.startsWith("api.")) {
+      return detectedHost.replace(/^api\./, "play.");
+    }
+    return detectedHost;
+  }
+  // 5. Dynamic config fallback
+  if (config?.worker_domain) {
+    return config.worker_domain;
+  }
+  // 6. Hardcoded default play domain
+  return "play.weitianshu.me";
+}
+
+/**
  * Detects client OS/platform from User-Agent string.
  */
 export function detectClientPlatform(ua: string): "mac" | "ios" | "android" | "windows" | "other" {
@@ -237,7 +278,8 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
   }
 
   // Stream URL & Deep Links
-  const streamUrl = `https://${url.host}/stream?p=${encodeURIComponent(pickcode)}&sign=${encodeURIComponent(token)}`;
+  const playHost = getPlayDomain(env, null, url.host);
+  const streamUrl = `https://${playHost}/stream?p=${encodeURIComponent(pickcode)}&sign=${encodeURIComponent(token)}`;
   const cleanRawStreamUrl = streamUrl.replace(/^https?:\/\//, "");
 
   const schemes = {

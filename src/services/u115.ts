@@ -178,13 +178,13 @@ export class U115Client {
   }
 
   // --- Stream & Video URL Methods ---
-  async getVideoDownloadUrl(pickcode: string): Promise<{
+  async getVideoDownloadUrl(pickcode: string, customUa?: string): Promise<{
     state: boolean;
     file_url?: string;
     file_name?: string;
     file_size?: number;
     error_msg?: string;
   }> {
-    return stream.getVideoDownloadUrl(this, pickcode);
+    return stream.getVideoDownloadUrl(this, pickcode, customUa);
   }
 }
