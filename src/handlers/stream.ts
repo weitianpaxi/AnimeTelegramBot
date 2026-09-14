@@ -19,7 +19,10 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
   // Verify HMAC signature
   const isValid = await verifyStreamToken(pickcode, token, env.TG_BOT_TOKEN);
   if (!isValid) {
-    return new Response("Invalid or expired stream token", { status: 403 });
+    return new Response("Invalid or expired stream token (403 Forbidden). Please regenerate playback link via Telegram.", {
+      status: 403,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
   }
 
   // Get user config
@@ -291,6 +294,111 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
 
   if (!pickcode || !token) {
     return new Response("Missing parameters", { status: 400 });
+  }
+
+  // Validate HMAC signature before rendering landing page or triggering deep-links
+  const isValid = await verifyStreamToken(pickcode, token, env.TG_BOT_TOKEN);
+  if (!isValid) {
+    const expiredHtml = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>播放直链已过期 - 115 动漫机器人</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #090d16;
+      color: #f1f5f9;
+      padding: 24px 16px;
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .container {
+      max-width: 480px;
+      width: 100%;
+      background: #131c2e;
+      border: 1px solid #1e293b;
+      border-radius: 20px;
+      padding: 32px 24px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+      text-align: center;
+    }
+    .icon {
+      font-size: 48px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: 19px;
+      font-weight: 700;
+      margin: 0 0 12px 0;
+      color: #f87171;
+    }
+    p {
+      font-size: 14px;
+      color: #94a3b8;
+      line-height: 1.6;
+      margin: 0 0 20px 0;
+    }
+    .card {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 16px;
+      text-align: left;
+      font-size: 13px;
+      color: #cbd5e1;
+      margin-bottom: 24px;
+      line-height: 1.6;
+    }
+    .card b {
+      color: #38bdf8;
+    }
+    .btn {
+      display: inline-block;
+      width: 100%;
+      background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
+      color: #fff;
+      text-decoration: none;
+      padding: 13px 20px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 15px;
+      transition: all 0.2s;
+    }
+    .btn:hover {
+      opacity: 0.95;
+      transform: translateY(-1px);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="icon">⏳</div>
+    <h1>播放链接已失效 (403 Forbidden)</h1>
+    <p>出于对 115 账号的安全保护与防盗链机制，生成的播放直链设有有效期（30天）。</p>
+    <div class="card">
+      <div>💡 <b>如何重新播放？</b></div>
+      <div style="margin-top: 6px;">
+        1. 返回 Telegram 机器人对话界面。<br>
+        2. 发送 <code>/dl [作品名]</code> 或在原消息中点击「🔄 刷新下载进度 / 播放」按钮。<br>
+        3. 机器人将立即为您生成最新 30 天有效的高速播放直链！
+      </div>
+    </div>
+    <a href="tg://resolve" class="btn">返回 Telegram 获取新链接</a>
+  </div>
+</body>
+</html>`;
+
+    return new Response(expiredHtml, {
+      status: 403,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
   }
 
   // Stream URL & Deep Links

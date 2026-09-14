@@ -23,12 +23,12 @@ function bufToHex(buf: ArrayBuffer): string {
 }
 
 /**
- * Generates a signed stream token valid for a given duration (default 24 hours = 86400s).
+ * Generates a signed stream token valid for a given duration (default 30 days = 2592000s).
  */
 export async function generateStreamToken(
   pickcode: string,
   secret: string,
-  expiresInSeconds: number = 86400
+  expiresInSeconds: number = 30 * 86400
 ): Promise<string> {
   const expiresAt = Math.floor(Date.now() / 1000) + expiresInSeconds;
   const key = await getHmacKey(secret);

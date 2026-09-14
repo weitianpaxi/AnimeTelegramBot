@@ -244,6 +244,15 @@ describe("Stream Security & Video Streaming Tests", () => {
     );
   });
 
+  it("generateStreamToken defaults to 30 days validity", async () => {
+    const token = await generateStreamToken(pickcode, secret);
+    const expiresAt = parseInt(token.split(".")[0], 10);
+    const now = Math.floor(Date.now() / 1000);
+    // Should be approximately 30 days from now (within 5 seconds)
+    expect(expiresAt - now).toBeGreaterThanOrEqual(30 * 86400 - 5);
+    expect(expiresAt - now).toBeLessThanOrEqual(30 * 86400 + 5);
+  });
+
   it("Worker routes /play adapts to User-Agent without web video player or hls.js", async () => {
     const worker = (await import("../src/index")).default;
     const mockEnv = {
@@ -252,8 +261,10 @@ describe("Stream Security & Video Streaming Tests", () => {
       TG_ADMIN_ID: "123",
     };
 
+    const validToken = await generateStreamToken("pc123", mockEnv.TG_BOT_TOKEN);
+
     // Test macOS
-    const macReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+    const macReq = new Request(`https://mybot.workers.dev/play?p=pc123&sign=${validToken}&n=test.mp4`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
       },
@@ -272,7 +283,7 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(macHtml).toContain("复制通用串流直链");
 
     // Test Windows
-    const winReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+    const winReq = new Request(`https://mybot.workers.dev/play?p=pc123&sign=${validToken}&n=test.mp4`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
       },
@@ -284,7 +295,7 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(winHtml).toContain("potplayer://");
 
     // Test iOS
-    const iosReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+    const iosReq = new Request(`https://mybot.workers.dev/play?p=pc123&sign=${validToken}&n=test.mp4`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
       },
@@ -296,7 +307,7 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(iosHtml).toContain("nplayer-");
 
     // Test Android
-    const androidReq = new Request("https://mybot.workers.dev/play?p=pc123&sign=sign123&n=test.mp4", {
+    const androidReq = new Request(`https://mybot.workers.dev/play?p=pc123&sign=${validToken}&n=test.mp4`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36",
       },
@@ -306,6 +317,35 @@ describe("Stream Security & Video Streaming Tests", () => {
     expect(androidHtml).toContain("Android");
     expect(androidHtml).toContain("nPlayer");
     expect(androidHtml).toContain("MX Player");
+  });
+
+  it("Worker routes /play displays expired HTML card and returns 403 when token is expired or invalid", async () => {
+    const worker = (await import("../src/index")).default;
+    const mockEnv = {
+      CONFIG_KV: {} as any,
+      TG_BOT_TOKEN: "test_token",
+      TG_ADMIN_ID: "123",
+    };
+
+    // Expired token (-100s)
+    const expiredToken = await generateStreamToken("pc123", mockEnv.TG_BOT_TOKEN, -100);
+
+    const expiredReq = new Request(
+      `https://mybot.workers.dev/play?p=pc123&sign=${expiredToken}&player=nplayer`,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+        },
+      }
+    );
+    const expiredRes = await worker.fetch(expiredReq, mockEnv, {} as any);
+    expect(expiredRes.status).toBe(403);
+    const html = await expiredRes.text();
+    expect(html).toContain("播放链接已失效 (403 Forbidden)");
+    expect(html).toContain("有效期（30天）");
+    expect(html).toContain("返回 Telegram 获取新链接");
+    // Must NOT execute auto-redirect to player scheme
+    expect(html).not.toContain("window.location.href");
   });
 
   it("handleStreamRequest returns 302 redirect by default for direct media files", async () => {
