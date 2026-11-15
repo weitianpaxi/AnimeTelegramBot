@@ -11,26 +11,36 @@
      ```bash
      npm run typecheck && npm run test
      ```
+   - 若在共享主仓库 `node_modules` 的 Git Worktree 中运行检查，可直接调用主仓库中的 `tsc` 与 `vitest` 并设置 `NODE_PATH`（确保同样达到 TypeScript 0 错误且全量测试 100% 通过）。
    - 只有在 TypeScript 类型检查 0 错误、Vitest 全量测试用例 100% 通过的前提下，方可进行 `git commit` 与 `git push`。
 
 2. **自动化 CI/CD 交付规范**：
    - 本项目配置了 GitHub Actions 持续集成与部署流程（`.github/workflows/deploy.yml`）；
-   - 代码推送到远端 `main` 分支后，CI 会自动构建并部署至 Cloudflare Workers。无需向用户索取权限手动执行 `wrangler deploy`。
+   - `test` 作业在 `push`（`main`）、`pull_request`（`main`）及 `workflow_dispatch` 时运行 `npm run typecheck && npm run test`；
+   - `deploy` 作业依赖 `needs: test` 且仅在 `github.event_name != 'pull_request'` 时触发部署至 Cloudflare Workers。无需向用户索取权限手动执行 `wrangler deploy`；
+   - CI 生成 `wrangler.toml` 时强制校验 `vars.TG_ADMIN_ID` 或 `secrets.TG_ADMIN_ID`（严禁硬编码个人 ID 回退，也严禁在日志中打印 Token 或 ID）。
 
-3. **配置与敏感信息隔离**：
-   - 本地 `wrangler.toml` 包含实际敏感 ID，已由 `.gitignore` 排除；
-   - 版本库中仅允许提交与维护 `wrangler.example.toml` 模板；
-   - 严禁将 Telegram Token、115 Cookie、KV 命名空间 ID 或个人 ID 硬编码提交到版本控制中。
+3. **配置、权限与敏感信息隔离**：
+   - 本地 `wrangler.toml` 包含实际敏感 ID，已由 `.gitignore` 排除；版本库中仅允许提交与维护 `wrangler.example.toml` 模板（保留 `<YOUR_KV_NAMESPACE_ID>` 与 `YOUR_TELEGRAM_USER_ID` 占位符）。
+   - **Fail-Closed 管理员门禁**：`TG_ADMIN_ID` 为必填项；若未设置、为空或仍为 `"YOUR_TELEGRAM_USER_ID"`，必须拒绝一切消息与内联按钮回调。
+   - **Webhook 与流媒体密钥**：
+     - 配置 `TG_WEBHOOK_SECRET` 后，入口 `POST` 请求必须校验 `X-Telegram-Bot-Api-Secret-Token` 请求头（恒定时间比对，不匹配返回 `401`）；
+     - `/setwebhook` 与 `/webhookinfo` HTTP 管理端点受 `TG_BOT_TOKEN` 保护，支持 `X-Admin-Secret`、`Authorization: Bearer` 或 `?secret=`（恒定时间比对），其中 `/setwebhook` 默认绑定目标为 `https://<host>/webhook`（除非显式传入 `?url=`）；
+     - `/play`、`/stream`、`/ts` 使用 `STREAM_SECRET || TG_BOT_TOKEN` 进行 HMAC-SHA256 签名与校验。
+   - **115 Cookie 存储说明**：115 Cookie 保存于 Cloudflare Workers KV，依赖 Cloudflare KV 静态加密保护；请勿误述为自定义 AES 存储。
+   - 严禁将 Telegram Token、115 Cookie、KV 命名空间 ID、个人域名或个人账号 ID 硬编码提交到版本控制中。
 
-4. **Telegram 回调数据长度限制 (`callback_data` < 64 bytes)**：
-   - Telegram 对内联键盘按钮的 `callback_data` 限制为最大 **64 字节**；
+4. **Telegram 回调数据长度限制 (`callback_data` <= 64 bytes) 与 HTML 安全**：
+   - Telegram 对内联键盘按钮的 `callback_data` 限制为最大 **64 字节**（UTF-8）；
    - **绝对禁止**在 `callback_data` 中直接传递长作品名、磁链或 JSON 序列化字符串；
-   - **必须**使用 `SearchSessionService` 将完整检索及聚类数据暂存至 Cloudflare KV（10 分钟 TTL），`callback_data` 仅传递短 ID（如 `sel_cls:s_abc123:c0`）。
+   - **必须**使用 `SearchSessionService`（10 分钟 TTL，`sel_cls:s_abc123:c0` 等）或 `StorageService.saveActionSession` / `getActionSession`（24 小时 TTL，`<= 16` 字符短 ID，如 `sub_q:<id>`、`ask_del:<id>`、`cfm_del:<id>`、`del_t:<id>`）将完整载荷暂存至 Cloudflare KV；
+   - 向 Telegram 发送包含动态片名、字幕组、文件名或错误信息的消息时，统一使用 `escapeHtml`（`src/services/telegram.ts`）并采用 HTML 模式（`TelegramService` 亦具备 HTTP 400 实体解析失败自动降级纯文本重试机制）。
 
 5. **115 离线与 Web API 核心约束**：
-   - **40 位 Hex SHA1 强校验**：115 离线接口拒绝 32 字符的 Base32 磁力链接哈希，若数据源（如 Mikan）返回 Base32，必须调用 `base32ToHex` 规范化为 40 字符 Hex 哈希；
+   - **40 位 Hex SHA1 强校验**：115 离线接口拒绝 32 字符的 Base32 磁力链接哈希，必须调用 `cleanMagnet`（内部通过 `base32ToHex` 规范化并校验 `/^[a-f0-9]{40}$/i`）；提取原始 `dn` 显示名应在调用 `cleanMagnet` 之前通过 `extractMagnetDn` 完成；
    - **离线 API 数组参数格式**：`POST https://115.com/web/lixian/?ct=lixian&ac=add_task_urls`，提交参数必须为索引数组键名格式（`url[0]=...&url[1]=...`），不可使用单一字段；
-   - **刮削命名规范**：文件重命名必须严格对齐 Emby / Infuse / Jellyfin 规范（`[官方译名] S[Season]E[Episode].mkv`）。
+   - **目录与整理安全边界**：禁止对 CID `"0"`（网盘根目录）执行 `organizeSeasonDir`；`mkdir` 失败必须抛出异常而非返回父级 CID；递归展平与清理前必须使用 `listFilesStrict` 确保接口失败不会误判为空目录；
+   - **刮削命名规范**：文件重命名必须严格对齐 Emby / Infuse / Jellyfin 规范（`[官方译名] S[Season]E[Episode].mkv`），使用 `sanitizeDriveName` 清洗非法路径字符，并在多字幕文件冲突时保留语言标识或追加消歧后缀。
 
 ---
 
@@ -55,42 +65,43 @@ src/
 ├── config/
 │   └── constants.ts        # 全局常量、API 端点、默认 UA 与 KV 键名定义
 ├── handlers/
-│   ├── callback.ts         # Telegram 内联按钮总路由器
+│   ├── callback.ts         # Telegram 内联按钮总路由器 (含 Fail-Closed ACL)
 │   ├── card.ts             # 交互式多版本聚类卡片与选集面板 UI 渲染器
-│   ├── message.ts          # Telegram 文本消息与 Slash 指令总分发器
-│   ├── stream.ts           # 本地播放器拉起落地页 (自适应 UA) 与 M3U8/TS 切片反向代理
+│   ├── magnetShared.ts     # 磁力离线响应格式化、播放直链构建与状态卡片共享辅助模块
+│   ├── message.ts          # Telegram 文本消息与 Slash 指令总分发器 (含 @bot 剥离、多词片名与 ACL)
+│   ├── stream.ts           # 本地播放器拉起落地页 (自适应 UA/XSS 防护) 与签名 M3U8/TS 反向代理
 │   ├── callbacks/          # 专注回调子模块 (按业务领域拆分)
 │   │   ├── browser.ts      # 目录树浏览、点选与快速创建「磁力下载」目录
 │   │   ├── cluster.ts      # 多版本选卡、选集菜单、单集下载与订阅回跳
-│   │   ├── login.ts        # 115 扫码状态轮询与凭证绑定
+│   │   ├── login.ts        # 115 扫码状态轮询与凭证绑定 (保留已有 UserConfig 字段)
 │   │   ├── magnet.ts       # 磁力离线进度实时刷新与任务撤销
 │   │   ├── organize.ts     # 媒体库整理与番剧删除确认操作
 │   │   ├── settings.ts     # 数据源偏好切换
 │   │   └── subscription.ts # 追更订阅列表展示、暂停/恢复、取消与快速订阅
 │   └── messages/           # 专注指令子模块 (按业务领域拆分)
 │       ├── anime.ts        # /search, /dl 动漫检索与下载
-│       ├── magnet.ts       # 磁力直接发送处理、40秒短轮询、/setmagnet, /checkmag
+│       ├── magnet.ts       # 磁力直接发送处理、受预算限制短轮询、/setmagnet, /checkmag
 │       ├── organize.ts     # /organize, /delete, /setpath 媒体库管理
 │       ├── subscription.ts # /sub, /unsub, /subs, /checksub 追更订阅管理
 │       └── system.ts       # /start, /help, /login, /status, /setdomain, /source
 ├── services/
-│   ├── aggregator.ts       # 智能多源聚合搜索服务 (Mikan + DMHY)
-│   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据与真实季度图谱推导服务
+│   ├── aggregator.ts       # 智能多源聚合搜索服务 (Mikan + DMHY 并发聚合与日语原名检索)
+│   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据与前传图谱季度推导服务
 │   ├── cluster.ts          # 资源多版本智能聚类与评分引擎 (画质/语言/字幕组)
-│   ├── scheduler.ts        # 12 小时 Cron 定时追更调度器 (增量 Diff、推送与通知)
+│   ├── dmhy.ts             # 动漫花园 (DMHY) RSS 解析器与去重
+│   ├── scheduler.ts        # 12 小时 Cron 定时追更调度器 (0 4,16 * * *，UTC 04:00 & 16:00 / 北京时间 12:00 & 24:00)
 │   ├── searchSession.ts    # 临时搜索会话 KV 服务 (规避 64 字节 callback_data 限制)
-│   ├── storage.ts          # 用户配置与 115 扫码登录会话 KV 服务
-│   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD 与状态机)
-│   ├── telegram.ts         # Telegram Bot API 交互封装
-│   ├── u115.ts             # 115 网盘门面客户端 (Facade，对外保持完全向后兼容)
+│   ├── storage.ts          # 用户配置 (115 Cookie 依赖 KV 静态加密保护)、登录会话、待处理磁链与短 ID 动作会话服务
+│   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD、季度消歧与状态机)
+│   ├── telegram.ts         # Telegram Bot API 交互封装 (含 escapeHtml 与实体解析失败降级重试)
+│   ├── u115.ts             # 115 网盘门面客户端 (Facade，对外保持向后兼容)
 │   ├── u115/               # 115 核心功能模块化拆分
 │   │   ├── auth.ts         # 扫码登录全流程与用户信息接口
-│   │   ├── fs.ts           # 目录树创建、递归路径解析与文件增删移改
-│   │   ├── offline.ts      # 离线任务提交、删除、任务列表与视频文件精确定位
-│   │   ├── organize.ts     # 媒体库规范重命名、广告杂鱼清理、番剧彻底清理
+│   │   ├── fs.ts           # 目录树创建、分页列举、严格列举 (listFilesStrict) 与路径解析
+│   │   ├── offline.ts      # 离线任务提交、分页查询、删除与视频文件精确定位
+│   │   ├── organize.ts     # 媒体库规范重命名、递归展平、广告杂鱼清理、番剧彻底清理
 │   │   └── stream.ts       # 原画直链 (Chrome downurl) 与 HLS M3U8 解析
 │   └── providers/
-│       ├── dmhy.ts         # 动漫花园 (DMHY) RSS 解析器与去重
 │       └── mikan.ts        # 蜜柑计划 (Mikan) 结构化 XML RSS 解析器与 Base32 磁链转换
 ├── types/
 │   ├── 115.ts              # 115 API 请求与响应类型
@@ -100,46 +111,57 @@ src/
 │   ├── subscription.ts     # 追更订阅数据模型与巡检结果类型
 │   └── telegram.ts         # Telegram Update, Message, CallbackQuery 类型
 ├── utils/
-│   ├── crypto115.ts        # 115 API 加密与解密工具
-│   ├── parser.ts           # 标题正则解析器、Base32 转 Hex 转换器、容量格式化
-│   └── security.ts         # HMAC 安全签名与防盗链 Token 校验
-└── index.ts                # Cloudflare Worker 纯净主入口 (路由派发 + scheduled Cron)
+│   ├── crypto115.ts        # 115 API 加密与解密工具 (UTF-8 安全编解码)
+│   ├── parser.ts           # 标题正则解析器、Base32 转 Hex 转换器、发布项去重与容量格式化
+│   └── security.ts         # HMAC-SHA256 安全签名、TS Token 与恒定时间校验 (timingSafeEqual)
+└── index.ts                # Cloudflare Worker 纯净主入口 (HTTP 路由、管理鉴权、Webhook Secret 与 scheduled Cron)
 ```
 
 ---
 
-## 🤖 指令与处理函数映射表 (Commands Matrix)
+## 🤖 指令与端点映射表 (Commands & Endpoints Matrix)
 
-| 指令 / 输入 | 处理入口 (`message.ts`) | 功能说明 |
+| 指令 / 端点 | 处理入口 | 功能说明 |
 |---|---|---|
-| `magnet:?xt=urn:btih:...` | `handleDirectMagnetDownload` | 直接粘贴单/多条磁力链接，一键推送到 115 磁力专属保存目录 |
-| `/setmagnet [路径]` | `handleSetMagnetCommand` | 交互式按钮浏览目录或输入路径设置磁力直下专属保存目录 |
-| `/search <作品名>` | `handleSearchCommand` | 模糊搜索，聚类出所有字幕组/画质版本并弹出交互卡片 |
-| `/dl <作品名> [字幕组]` | `handleDownloadCommand` | 若指定字幕组直接秒推；若未指定且多版本则弹出选卡 |
-| `/sub <作品名> [字幕组]` | `handleSubCommand` | 订阅指定番剧，加入 12 小时云端自动增量追更队列 |
-| `/unsub <作品名>` | `handleUnsubCommand` | 取消指定番剧的自动追更订阅 |
-| `/subs` 或 `/sublist` | `handleSubsCommand` | 查看当前所有追更订阅、更新进度与操作按钮（暂停/删除） |
-| `/checksub` | `handleCheckSubCommand` | 立即手动触发一次全量追更巡检，不等待定时 Cron |
-| `/organize <作品名>` | `handleOrganizeCommand` | 手动整理指定番剧：展平嵌套子目录、删空目录与垃圾文件并重命名 |
-| `/delete <作品名>` | `handleDeleteCommand` | 从 115 中彻底删除该番剧文件夹，并清理全部关联离线任务 |
-| `/setpath [路径]` | `handleSetPathCommand` | 交互式按钮浏览目录或输入路径设置动漫番剧保存根目录 |
-| `/source [auto\|mikan\|dmhy]` | `handleSourceCommand` | 设置检索源策略（智能聚合 / 仅蜜柑 / 仅花园） |
-| `/status` | `handleStatusCommand` | 查看 115 账号状态、动漫与磁力保存目录、数据源及活跃追更数 |
-| `/login` | `handleLoginCommand` | 获取 115 登录二维码图片，手机扫码并在 App 确认后一键绑定 |
-| `/help` 或 `/start` | `sendHelpMessage` | 查看帮助说明与可用指令列表 |
+| `magnet:?...` | `handleDirectMagnetDownload` (`messages/magnet.ts`) | 直接粘贴单/多条磁力链接（支持任意参数顺序），一键推送到 115 磁力专属保存目录 |
+| `/setmagnet [路径]` | `handleSetMagnetCommand` (`messages/magnet.ts`) | 交互式按钮浏览目录或输入路径设置磁力直下专属保存目录 |
+| `/checkmag` 或 `/tasks` | `handleCheckMagCommand` (`messages/magnet.ts`) | 检查活跃 115 离线下载任务进度，并为已完成视频生成播放按钮 |
+| `/search <作品名>` | `handleSearchCommand` (`messages/anime.ts`) | 搜索动漫，聚类出所有字幕组/画质版本并弹出交互卡片 |
+| `/dl <作品名> [字幕组]` | `handleDownloadCommand` (`messages/anime.ts`) | 若指定字幕组直接推送；若未指定且多版本则弹出选卡 |
+| `/sub <作品名> [字幕组]` | `handleSubCommand` (`messages/subscription.ts`) | 订阅指定番剧，加入 12 小时云端自动增量追更队列（无参数时提示用法） |
+| `/unsub <作品名>` | `handleUnsubCommand` (`messages/subscription.ts`) | 取消指定番剧的自动追更订阅 |
+| `/subs` 或 `/sublist` | `handleSubsCommand` (`messages/subscription.ts`) | 查看当前所有追更订阅、更新进度与操作按钮（暂停/恢复/取消） |
+| `/checksub` 或 `/check` | `handleCheckSubCommand` (`messages/subscription.ts`) | 立即手动触发一次全量追更巡检，不等待定时 Cron |
+| `/organize <作品名> [季度]` | `handleOrganizeCommand` (`messages/organize.ts`) | 手动整理指定番剧：递归展平子目录、删空目录与杂鱼文件并规范重命名 |
+| `/delete <作品名>` | `handleDeleteCommand` (`messages/organize.ts`) | 将该番剧文件夹移至 115 回收站，清理关联离线任务并移除对应订阅 |
+| `/setpath [路径]` | `handleSetPathCommand` (`messages/organize.ts`) | 交互式按钮浏览目录或输入路径设置动漫番剧保存根目录 |
+| `/source [auto\|mikan\|dmhy]` | `handleSourceCommand` (`messages/system.ts`) | 设置检索源策略（智能聚合 / 仅蜜柑 / 仅花园） |
+| `/setdomain [域名]` | `handleSetDomainCommand` (`messages/system.ts`) | 设置或重置用于生成播放直链的自定义域名 |
+| `/setwebhook [url]` | `message.ts` / `index.ts` | Bot 内指令或受 `TG_BOT_TOKEN` 保护的 HTTP `/setwebhook` 端点，默认绑定 `https://<host>/webhook` 并附带 `TG_WEBHOOK_SECRET` |
+| `/webhookinfo` | `message.ts` / `index.ts` | 查询当前 Telegram Webhook 状态、最近报错与待处理数 |
+| `/status` | `handleStatusCommand` (`messages/system.ts`) | 查看 115 账号状态、动漫与磁力保存目录、活跃域名、数据源及活跃追更数 |
+| `/login` | `handleLoginCommand` (`messages/system.ts`) | 获取 115 登录二维码图片，手机扫码并在 App 确认后一键绑定（保留现有配置） |
+| `/help` 或 `/start` | `sendHelpMessage` (`messages/system.ts`) | 查看帮助说明与可用指令列表 |
+| `GET /play`, `/stream`, `/ts` | `handlers/stream.ts` | 播放器 Deep Link 落地页、原画/代理流分发与签名防盗链 HLS 切片代理 |
 
 ---
 
 ## 🧪 自动化测试套件 (Testing Guide)
 
-本项目测试套件位于 `test/` 目录，由 **Vitest** 驱动，全部设计为隔离的纯函数或 Mock KV 测试：
+本项目测试套件位于 `test/` 目录，由 **Vitest** 驱动，全部设计为隔离的纯函数或 Mock KV 测试，通过 `npm run typecheck && npm run test` 执行全量验证：
 
-- `test/magnet.test.ts`: 磁链正则提取（单条/多条）、Base32 转 Hex SHA1、首次暂存 KV 与专属目录推导。
-- `test/parser.test.ts`: 标题正则解析、季度/集数提取、Base32 转 Hex SHA1、容量格式化。
-- `test/bangumi.test.ts`: Bangumi 元数据解析、启发式与关联图谱季度推导。
+- `test/aggregator.test.ts`: 多源并发聚合搜索 (`auto` / `mikan` / `dmhy`) 与日语原名补充检索。
+- `test/bangumi.test.ts`: Bangumi 元数据解析、启发式与「前传」关联图谱季度推导。
 - `test/cluster.test.ts`: 发布版本聚类、打分排序算法、选卡/选集卡片渲染。
-- `test/session.test.ts`: 搜索会话在 KV 中的存取与过期。
-- `test/subscription.test.ts`: 追更订阅的增删改查与暂停/恢复状态机。
-- `test/scheduler.test.ts`: 定时追更调度器的集数 Diff 比对与增量过滤。
-- `test/mikan.test.ts` & `test/dmhy.test.ts`: 蜜柑计划与动漫花园 RSS XML 解析与去重。
-- `test/path.test.ts`: 115 路径多层级拆解与递归解析。
+- `test/dmhy.test.ts` & `test/mikan.test.ts`: 动漫花园与蜜柑计划 RSS XML 解析、超时参数及全量多版本去重保留。
+- `test/handlers.test.ts`: Fail-Closed ACL、`@bot` 指令与多词片名解析、`<= 64` 字节回调与 KV 动作会话、磁链 `dn` 提取及 HTML 实体安全。
+- `test/magnet.test.ts`: 磁链正则提取（任意参数顺序）、Base32 转 Hex SHA1、首次暂存 KV 与专属目录清理。
+- `test/organize.test.ts`: `organizeSeasonDir` 根目录防护、递归展平、`listFilesStrict` 异常中断、多字幕防覆盖及 `deleteAnimeAndTasks` 安全匹配。
+- `test/parser.test.ts`: 标题正则解析、季度/集数/批次边界提取、Base32 转 Hex SHA1 校验、容量格式化与发布项去重。
+- `test/path.test.ts`: 115 路径多层级拆解、分页列举、`mkdir` 异常抛出与 `sanitizeDriveName`。
+- `test/scheduler.test.ts`: 定时追更调度器的集数 Diff 比对、CID 修复、单集推送结果校验与子请求预算控制。
+- `test/session.test.ts`: 搜索会话在 KV 中的存取、随机短 ID 生成与异常兜底。
+- `test/storage.test.ts`: 用户配置、`worker_domain` 保护、详细待处理磁链及短 ID 动作会话 KV 存储。
+- `test/stream.test.ts`: Webhook / Admin 鉴权、HMAC Stream/TS Token 恒定时间校验、`/ts` 防盗链、`/play` XSS 防护与 `crypto115` UTF-8 编解码。
+- `test/subscription.test.ts`: 追更订阅的增删改查、季度消歧、进度保留与暂停/恢复状态机。
+- `test/telegram.test.ts`: `escapeHtml` 转义与 HTTP 400 实体解析失败自动降级纯文本重试。
