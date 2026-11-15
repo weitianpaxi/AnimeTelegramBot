@@ -12,6 +12,8 @@ import * as offline from "./u115/offline";
 import * as organize from "./u115/organize";
 import * as stream from "./u115/stream";
 
+export { sanitizeDriveName } from "./u115/fs";
+
 export class U115Client {
   private cookie: string;
   private headers: HeadersInit;
@@ -65,6 +67,10 @@ export class U115Client {
 
   async listFiles(cid: string): Promise<any[]> {
     return fs.listFiles(this, cid);
+  }
+
+  async listFilesStrict(cid: string): Promise<any[]> {
+    return fs.listFilesStrict(this, cid);
   }
 
   async mkdir(pid: string, name: string): Promise<string> {
