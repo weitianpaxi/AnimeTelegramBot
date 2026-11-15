@@ -2,19 +2,19 @@
 
 > 🚀 **基于 Cloudflare Workers (Serverless) 架构构建的 Telegram 智能动漫下载、追更、媒体库归档与本地高清串流播放机器人。**
 
-在 Telegram 聊天窗口中直接发送动漫作品名或磁力链接，机器人自动执行多源检索（蜜柑计划 + 动漫花园）、Bangumi 真实季度推导、字幕组多版本聚类评分、自动剔除广告杂鱼文件，并直接下发至 115 网盘目标目录（`/[作品名]/Season N/` 或专属磁力目录），同时自动生成可调起本地高清播放器（IINA / nPlayer / PotPlayer / VLC / Infuse）的直链，实现 **“发送即下载，下载即归档，全端一键直达播放”**。
+在 Telegram 聊天窗口中直接发送动漫作品名或磁力链接，机器人自动执行多源检索（蜜柑计划 + 动漫花园）、Bangumi 真实季度推导、字幕组多版本聚类评分、自动剔除广告杂鱼文件，并直接下发至 115 网盘目标目录（`/[作品名]/Season N/` 或专属磁力目录），同时自动生成可调起本地高清播放器（IINA / nPlayer / PotPlayer / VLC / Infuse / MX Player）的直链，实现 **“发送即下载，下载即归档，全端一键直达播放”**。
 
 ---
 
 ## 🌟 核心特性
 
 ### 1. 🧲 磁力直接下发与离线下载生命周期闭环
-- **一键直发**：直接在聊天框粘贴单条或多条 `magnet:?xt=urn:btih:...` 链接即可秒级推送到 115。
-- **40 位 Hex SHA1 强校验**：自动识别 Base32 编码磁链并规范化转换，确保 115 离线接口 100% 成功接收。
+- **一键直发**：直接在聊天框粘贴单条或多条磁力链接（支持任意参数顺序如 `magnet:?xt=urn:btih:...` 或 `magnet:?dn=...&xt=urn:btih:...`）即可推送到 115。
+- **40 位 Hex SHA1 强校验**：自动识别 Base32 编码磁链并规范化转换，校验 40 位 Hex InfoHash，确保 115 离线接口可靠接收。
 - **智能杂鱼与广告文件清理**：任务下发后自动扫描清理种子内置的宣发文本、垃圾广告 `.url` / `.html`，并自动修剪空文件夹，纯净保留正片媒体与字幕。
 - **秒传与后台下载闭环**：
   - 秒传资源：立即完成清洗并呈现本地播放器直调按钮；
-  - 后台拉取资源：提供友好进度提示，启动 **40 秒后台异步短轮询**（若在 40 秒内完成下载，原消息全自动切换为播放卡片），并附带 **「🔄 刷新下载进度 / 播放」** 交互按钮供随时手动刷新；
+  - 后台拉取资源：提供友好进度提示，启动 **受 Workers `waitUntil` 预算保护的后台异步短轮询**（约 20 秒内完成自动检测并切换为播放卡片），并附带 **「🔄 刷新下载进度 / 播放」** 交互按钮供随时手动刷新；
   - 任务已存在容错：重新发送相同磁链时自动穿透检索已完成文件，直接提取播放直链。
 - **专属目录隔离**：初次发送磁链时交互式引导建立「磁力下载」专属目录，支持通过 `/setmagnet` 随时切换。
 
@@ -24,32 +24,33 @@
   - **macOS**：主推 **🍎 IINA** (`iina://weblink?url=...`)，次选 **🔮 Infuse**、**🟧 VLC**；
   - **iOS / iPadOS**：主推 **📱 nPlayer** (`nplayer-...`)，次选 **🔮 Infuse**、**🟧 VLC**；
   - **Windows**：主推 **⚡ PotPlayer** (`potplayer://...`)，次选 **🟧 VLC**；
-  - **Android**：主推 **📱 nPlayer**，次选 **🎬 MX Player**、**🟧 VLC**；
-  - **全平台通用**：一键复制加密串流直链，附带跨设备客户端菜单。
+  - **Android**：主推 **📱 nPlayer**，次选 **🎬 MX Player** (`intent://...`)、**🟧 VLC**；
+  - **全平台通用**：一键复制 HMAC 签名串流直链，附带跨设备客户端菜单。
 - **115 官方原码直链与 HLS 反代穿透**：
   - 集成 115 官方原码直链接口（RSA 公钥 + 动态密钥置换加解密），原画输出；
-  - 遇到转码流时，自动重写 M3U8 相对切片并通过 Worker 反向代理注入 `Referer` / `Origin`，彻底打破 115 CDN 的防盗链与 CORS 跨域封锁。
+  - 遇到转码流时，自动将 M3U8 切片与 `#EXT-X-KEY` / `#EXT-X-MAP` URI 重写为带 HMAC 签名的 `/ts` 反代链接，注入 `Referer` / `Origin` 并限制允许访问的 115 域名白名单（`.115.com` / `.anxia.com` / `.115vod.com`），兼顾播放兼容与防盗用安全。
 
 ### 3. 🔍 智能多源聚合、Bangumi 元数据与版本聚类
-- **多源搜索引擎**：深度整合 **蜜柑计划 (Mikan Project)** 结构化 XML 与 **动漫花园 (DMHY)**，支持通过 `/source` 自由切换优先策略（智能聚合 / 仅蜜柑 / 仅花园）。
-- **Bangumi 真实季度推导**：自动请求 Bangumi (bgm.tv) API v0，利用前后篇关系图谱推导规范官方中文译名与真实季度（如将《第二季 Part 2》精确归档为 `Season 2`）。
+- **多源并发搜索引擎**：深度整合 **蜜柑计划 (Mikan Project)** 结构化 XML 与 **动漫花园 (DMHY)**，`auto` 模式下并发聚合双源并支持结合日语原名补充检索，支持通过 `/source` 自由切换优先策略（智能聚合 / 仅蜜柑 / 仅花园）。
+- **Bangumi 真实季度推导**：自动请求 Bangumi (bgm.tv) API v0，利用前传关系图谱推导规范官方中文译名与真实季度（如将《第二季 Part 2》精确归档为 `Season 2`）。
 - **智能聚类打分引擎**：将海量发布项按字幕组、1080P/4K 画质、简繁双语自动合并聚类，按综合品质打分排序，通过 Telegram 交互卡片清晰展示。
 - **集数自选与单集挑选**：支持一键下载完整合集，或展开「选集菜单」单独挑选任意单集下载。
 
 ### 4. 🔔 12 小时云端定时自动追更 (Serverless Cron)
-- **定时巡检调度**：基于 Cloudflare Workers 定时触发器（每天 2 次，`0 0,12 * * *`），无需服务器挂机。
-- **增量 Diff 比对**：智能对比网盘已有集数与最新发布，发现更新时自动提交离线下载并向管理员推送图文通知。
+- **定时巡检调度**：基于 Cloudflare Workers 定时触发器（每天 2 次，`0 4,16 * * *`，即 **UTC 04:00 与 16:00 / 北京时间 12:00 与 24:00**），无需服务器挂机。
+- **增量 Diff 比对**：智能对比已下载集数与最新发布（校验单集推送实际结果与季度一致性），发现更新时自动提交离线下载并向管理员推送通知。
 - **交互式订阅管理**：通过 `/subs` 指令呼出交互式面板，支持一键暂停追更、恢复追更、退订或通过 `/checksub` 随时手动巡检。
 
 ### 5. 🧹 媒体库整理与合规重命名
-- **影视刮削规范重命名**：一键将目录展平并规范重命名为 Emby / Infuse / Jellyfin 刮削识别标准格式：
+- **影视刮削规范重命名**：一键递归展平目录、清理广告杂鱼与空目录，并规范重命名为 Emby / Infuse / Jellyfin 刮削识别标准格式（自动保留多语言字幕后缀防止同名覆盖）：
   `/[作品名]/Season [N]/[作品名] S[Season]E[Episode].mkv`
-- **一键清库删除**：`/delete <作品名>` 支持从 115 中彻底移至回收站，并自动连带取消追更订阅与清理关联离线任务。
+- **一键清库删除**：`/delete <作品名>` 支持将指定番剧目录移至 115 回收站，并自动连带取消追更订阅与清理关联离线任务（交互卡片内操作提供二次确认）。
 
-### 6. 🌐 域名统一化与高可用架构
-- **API 与流媒体域名解耦**：支持主域名子域名接入（例如 `api.<domain>` 作为 Webhook 与管理入口，`play.<domain>` 作为播放器与切片反代出口）。
-- **内置运维指令**：`/setdomain` 配置播放域名、`/setwebhook` 一键迁移 Webhook、`/webhookinfo` 实时检测连接延迟。
-- **微模块架构**：核心代码按业务领域拆解，单文件精简，维护成本极低。
+### 6. 🌐 安全架构、域名解耦与权限保护
+- **Fail-Closed 管理员权限校验**：强制要求配置有效的 `TG_ADMIN_ID`；未配置、为空或仍为模板占位符 `YOUR_TELEGRAM_USER_ID` 时，机器人拒绝一切消息与按钮回调请求。
+- **Webhook 与流媒体独立密钥**：支持配置 `TG_WEBHOOK_SECRET`（严格校验 `X-Telegram-Bot-Api-Secret-Token` 请求头）与 `STREAM_SECRET`（独立签名 `/play`、`/stream`、`/ts` Token，未设置时回退使用 `TG_BOT_TOKEN`）。
+- **凭证保存机制**：115 Cookie 保存于 Cloudflare Workers KV，依赖 Cloudflare KV 静态加密保护；所有配置与密钥均与代码仓库隔离。
+- **域名配置与运维指令**：支持绑定自定义域名（例如 `api.yourdomain.com` 作为 Webhook 与管理入口，`play.yourdomain.com` 作为播放器与切片反代出口），并提供 `/setdomain`、`/setwebhook`、`/webhookinfo` 运维指令。
 
 ---
 
@@ -59,19 +60,20 @@
 115-anime-telegram-bot/
 ├── .github/
 │   └── workflows/
-│       └── deploy.yml              # CI/CD: 自动化测试与持续部署到 Cloudflare Workers
+│       └── deploy.yml              # CI/CD: PR/Push 自动 typecheck & test 门禁，通过后部署 Workers
 ├── src/
-│   ├── index.ts                    # 纯净主入口：路由派发与 scheduled 12小时追更调度
+│   ├── index.ts                    # Worker 主入口：HTTP 路由、Webhook/管理接口鉴权与 Cron 调度
 │   ├── config/
 │   │   └── constants.ts            # 全局常量、API 接口端点、默认 UA 与 KV 键名
 │   ├── handlers/
-│   │   ├── message.ts              # Telegram 文本指令总路由与分发器
-│   │   ├── callback.ts             # Telegram 内联按钮回调总路由器
+│   │   ├── message.ts              # Telegram 文本指令总路由与 Fail-Closed ACL 分发器
+│   │   ├── callback.ts             # Telegram 内联按钮回调总路由器与 ACL 校验
 │   │   ├── card.ts                 # 多版本聚类卡片与交互式选集面板 UI 渲染器
-│   │   ├── stream.ts               # 自适应本地播放器落地页与 M3U8/TS 切片反向代理
+│   │   ├── magnetShared.ts         # 磁力离线响应格式化、播放直链构建与状态卡片共享辅助模块
+│   │   ├── stream.ts               # 自适应本地播放器落地页与签名 M3U8/TS 切片反向代理
 │   │   ├── messages/               # 专注指令子模块 (按业务领域拆分)
 │   │   │   ├── anime.ts            # /search, /dl 动漫检索与下载
-│   │   │   ├── magnet.ts           # 磁力直接发送处理、40秒短轮询、/setmagnet, /checkmag
+│   │   │   ├── magnet.ts           # 磁力直接发送处理、异步短轮询、/setmagnet, /checkmag
 │   │   │   ├── organize.ts         # /organize, /delete, /setpath 媒体库管理
 │   │   │   ├── subscription.ts     # /sub, /unsub, /subs, /checksub 追更订阅管理
 │   │   │   └── system.ts           # /start, /help, /login, /status, /setdomain, /source
@@ -84,30 +86,30 @@
 │   │       ├── settings.ts         # 数据源偏好切换
 │   │       └── subscription.ts     # 追更订阅列表展示、暂停/恢复、取消与快速订阅
 │   ├── services/
-│   │   ├── aggregator.ts           # 智能多源聚合搜索服务 (Mikan + DMHY)
+│   │   ├── aggregator.ts           # 智能多源聚合搜索服务 (Mikan + DMHY 并发聚合)
 │   │   ├── bangumi.ts              # Bangumi (bgm.tv) 元数据与真实季度图谱推导服务
 │   │   ├── cluster.ts              # 资源多版本智能聚类与评分引擎 (画质/语言/字幕组)
-│   │   ├── scheduler.ts            # 12 小时 Cron 定时追更调度器 (增量 Diff、推送与通知)
+│   │   ├── dmhy.ts                 # 动漫花园 (DMHY) RSS 解析与去重服务
+│   │   ├── scheduler.ts            # 12 小时 Cron 定时追更调度器 (增量 Diff、预算保护与通知)
 │   │   ├── searchSession.ts        # 临时搜索会话 KV 服务 (规避 64 字节 callback_data 限制)
-│   │   ├── storage.ts              # 用户配置与 115 扫码登录会话 KV 服务
+│   │   ├── storage.ts              # 用户配置、登录会话、待处理磁链与短 ID 动作会话 KV 服务
 │   │   ├── subscription.ts         # 新番追更订阅数据服务 (CRUD 与状态机)
-│   │   ├── telegram.ts             # Telegram Bot API 交互封装
-│   │   ├── u115.ts                 # 115 网盘门面客户端 (Facade，对外完全向后兼容)
+│   │   ├── telegram.ts             # Telegram Bot API 交互封装 (含 HTML 转义与实体解析降级重试)
+│   │   ├── u115.ts                 # 115 网盘门面客户端 (Facade，对外保持向后兼容)
 │   │   ├── u115/                   # 115 核心功能模块化拆分
 │   │   │   ├── auth.ts             # 扫码登录全流程与用户信息接口
-│   │   │   ├── fs.ts               # 目录树创建、递归路径解析与文件增删移改
-│   │   │   ├── offline.ts          # 离线任务提交、删除、任务列表与任务视频精确定位
-│   │   │   ├── organize.ts         # 媒体库规范重命名、广告杂鱼清理、番剧彻底删除
+│   │   │   ├── fs.ts               # 目录树创建、分页列举、严格列举与递归路径解析
+│   │   │   ├── offline.ts          # 离线任务提交、分页查询、删除与任务视频精确定位
+│   │   │   ├── organize.ts         # 媒体库规范重命名、递归展平、杂鱼清理、番剧清理
 │   │   │   └── stream.ts           # 原画直链 (Chrome downurl) 与 HLS M3U8 解析
 │   │   └── providers/
-│   │       ├── dmhy.ts             # 动漫花园 (DMHY) RSS 解析器与去重
-│   │       └── mikan.ts            # 蜜柑计划 (Mikan) 结构化 XML RSS 解析器与 Base32 转换
+│   │       └── mikan.ts            # 蜜柑计划 (Mikan) 结构化 XML RSS 解析与 Base32 转换
 │   ├── types/                      # 严格 TypeScript 类型体系
 │   └── utils/
-│       ├── crypto115.ts            # 115 官方原画直链非对称与对称加解密算法
-│       ├── parser.ts               # 标题正则解析器、Base32 转 Hex SHA1、容量格式化
-│       └── security.ts             # HMAC-SHA256 安全签名与防盗链 Token 校验
-├── test/                           # Vitest 自动化单元测试套件 (11 个文件，54 个测试)
+│       ├── crypto115.ts            # 115 官方原画直链 RSA/对称加解密工具 (UTF-8 安全)
+│       ├── parser.ts               # 标题正则解析器、Base32 转 Hex SHA1、发布项去重与容量格式化
+│       └── security.ts             # HMAC-SHA256 安全签名与恒定时间校验 (Stream / TS Token)
+├── test/                           # Vitest 自动化单元测试套件 (aggregator/organize/storage/telegram/handlers/stream 等)
 ├── wrangler.example.toml           # Cloudflare Workers 配置模板 (安全隔离)
 ├── package.json
 └── tsconfig.json
@@ -144,23 +146,23 @@ help - 查看帮助说明与使用指南
 
 | 指令 / 输入 | 参数 | 功能说明 | 示例 |
 |---|---|---|---|
-| `magnet:?xt=urn:btih:...` | 磁力链接 | 直接粘贴单条或多条磁链，推送到专属磁力目录并执行广告清理与就绪检测 | 直接发送磁链 |
+| `magnet:?...` | 磁力链接 | 直接粘贴单条或多条磁链，推送到专属磁力目录并执行广告清理与就绪检测 | 直接发送磁链 |
 | `/checkmag` 或 `/tasks` | 无 | 检查当前 115 活跃离线任务进度，已完成的任务直接附带播放按钮 | `/checkmag` |
 | `/setmagnet` | `[路径]`（可选） | 交互式按钮浏览目录，或直接输入路径设置磁链直下默认保存目录 | `/setmagnet /影视/磁力下载` |
 | `/search` | `<作品名>` | 搜索作品，推导季度并弹出多版本画质/字幕组交互选卡与选集菜单 | `/search 葬送的芙莉莲` |
 | `/dl` | `<作品名> [字幕组]` | 若指定字幕组直接推送；未指定且存在多版本则弹出选卡选择 | `/dl 葬送的芙莉莲 喵萌奶茶屋` |
-| `/sub` | `<作品名> [字幕组]` | 订阅新番，锁定字幕组加入 12 小时云端增量自动追更队列 | `/sub 胆大党 喵萌奶茶屋` |
+| `/sub` | `<作品名> [字幕组]` | 订阅新番，锁定字幕组加入 12 小时云端增量自动追更队列（无参数时返回用法提示） | `/sub 胆大党 喵萌奶茶屋` |
 | `/unsub` | `<作品名>` | 取消指定番剧的自动追更订阅 | `/unsub 胆大党` |
 | `/subs` 或 `/sublist` | 无 | 查看所有正在追更的番剧，通过按钮一键暂停/恢复、立即检查或退订 | `/subs` |
 | `/checksub` | 无 | 立即手动触发一次全量追更巡检，不等待定时 Cron | `/checksub` |
-| `/organize` | `<作品名>` | 展平作品目录、清理广告与空目录，并按 Emby 规范批量重命名 | `/organize 葬送的芙莉莲` |
-| `/delete` | `<作品名>` | 弹出二次确认，确认后彻底删除该番剧目录并清理所有关联离线任务 | `/delete 葬送的芙莉莲` |
+| `/organize` | `<作品名> [季度]` | 递归展平作品目录、清理广告与空目录，并按 Emby 规范批量重命名 | `/organize 葬送的芙莉莲` |
+| `/delete` | `<作品名>` | 将指定番剧目录移至 115 回收站，并同步清理关联离线任务与追更订阅 | `/delete 葬送的芙莉莲` |
 | `/setpath` | `[路径]`（可选） | 交互式按钮浏览目录，或输入路径指定动漫番剧默认存储根目录 | `/setpath /影视/动漫` |
 | `/source` | `[auto\|mikan\|dmhy]` | 切换数据源偏好（智能聚合 / 仅蜜柑计划 / 仅动漫花园） | `/source auto` |
 | `/status` | 无 | 查看 115 账号状态、动漫与磁力目录路径、数据源策略及活跃追更数 | `/status` |
 | `/login` | 无 | 获取 115 手机登录二维码，使用 115 App 扫码确认后一键绑定凭证 | `/login` |
-| `/setdomain` | `[域名]` | 设置用于生成本地播放器唤起链接的专属域名 | `/setdomain play.example.com` |
-| `/setwebhook` | 无 | 自动将 Telegram Webhook 地址重定向至当前访问域名 | `/setwebhook` |
+| `/setdomain` | `[域名]` | 设置用于生成本地播放器唤起链接的专属域名 | `/setdomain play.yourdomain.com` |
+| `/setwebhook` | `[url]`（可选） | 将 Telegram Webhook 绑定至当前请求域名 `/webhook`（或指定 URL），并自动附带 `TG_WEBHOOK_SECRET` | `/setwebhook` |
 | `/webhookinfo` | 无 | 查询 Telegram 官方当前记录的 Webhook 状态、报错信息与待处理任务 | `/webhookinfo` |
 | `/help` 或 `/start` | 无 | 查看机器人帮助指南与功能介绍 | `/help` |
 
@@ -172,16 +174,16 @@ help - 查看帮助说明与使用指南
 
 ### 1. 准备工作
 
-1. **Telegram Bot Token**：在 Telegram 联系 [@BotFather](https://t.me/BotFather) 创建 Bot 并获取 Token；
-2. **管理员 Telegram ID**：在 Telegram 联系 [@userinfobot](https://t.me/userinfobot) 获取你的数字 User ID（用于防盗用权限控制）；
-3. **Cloudflare 账号**：准备好 Node.js (>= 18) 与 Wrangler CLI。
+1. **Telegram Bot Token**：在 Telegram 联系 [@BotFather](https://t.me/BotFather) 创建 Bot 并获取 `TG_BOT_TOKEN`；
+2. **管理员 Telegram ID**：在 Telegram 联系 [@userinfobot](https://t.me/userinfobot) 获取你的数字 User ID（用于 Fail-Closed 管理员访问控制，`TG_ADMIN_ID` 未配置或保留占位符时 Bot 将拒绝所有请求）；
+3. **Cloudflare 账号**：准备好 Node.js（>= 20，CI 环境使用 Node 22）与 Wrangler CLI。
 
 ### 2. 初始化与配置
 
 ```bash
-# 1. 克隆代码仓库
-git clone https://github.com/weitianpaxi/AnimeTelegramBot.git
-cd AnimeTelegramBot
+# 1. 克隆你的项目仓库并进入目录
+git clone <your-repo-url>
+cd <project-dir>
 
 # 2. 安装依赖
 npm install
@@ -196,29 +198,44 @@ npx wrangler kv namespace create CONFIG_KV
 cp wrangler.example.toml wrangler.toml
 ```
 
-将创建 KV 输出的 `id` 填入本地 `wrangler.toml` 中的 `kv_namespaces` 字段。
+将创建 KV 输出的 `id` 填入本地 `wrangler.toml` 中的 `kv_namespaces` 字段（替换 `<YOUR_KV_NAMESPACE_ID>`）。
 
 ### 3. 配置安全密钥与环境变量
 
 编辑本地 `wrangler.toml`：
 ```toml
 [vars]
-TG_ADMIN_ID = "123456789"    # 替换为你的 Telegram User ID
+TG_ADMIN_ID = "YOUR_TELEGRAM_USER_ID"    # 必填：替换为你的管理员 Telegram 数字 User ID
 ```
 
-写入 Telegram Bot Token 密钥：
+配置 Worker 密钥（Secrets）：
 ```bash
+# 必填：Telegram Bot Token（同时作为 /setwebhook 与 /webhookinfo 管理接口鉴权凭证）
 npx wrangler secret put TG_BOT_TOKEN
-# 根据控制台提示粘贴并回车
+
+# 推荐：Webhook Secret Token（启用后严格校验 X-Telegram-Bot-Api-Secret-Token 请求头，防止伪造 POST）
+npx wrangler secret put TG_WEBHOOK_SECRET
+
+# 推荐：流媒体签名密钥（独立签名 /play、/stream、/ts 链接，避免复用 TG_BOT_TOKEN）
+npx wrangler secret put STREAM_SECRET
 ```
 
-*(可选)* 若希望为播放和 API 绑定自定义域名，可在 `wrangler.toml` 的 `routes` 中添加：
+> 💡 **关于 115 登录凭证安全性**：完成 `/login` 扫码后，**115 Cookie 保存于 Cloudflare Workers KV，依赖 Cloudflare KV 静态加密保护**。请勿将任何个人 Token、Cookie 或账号 ID 提交到 Git 仓库。
+
+*(可选)* 若希望为播放和 API 绑定自定义域名，可在 `wrangler.toml` 的 `routes` 中添加（使用 Wrangler 原生 `custom_domain = true` 语法，勿加 `/*` 后缀或 `zone_name`）：
 ```toml
 routes = [
-  { pattern = "api.yourdomain.com/*", zone_name = "yourdomain.com", custom_domain = true },
-  { pattern = "play.yourdomain.com/*", zone_name = "yourdomain.com", custom_domain = true }
+  { pattern = "api.yourdomain.com", custom_domain = true },
+  { pattern = "play.yourdomain.com", custom_domain = true }
 ]
 ```
+
+*(可选)* 若使用 GitHub Actions 自动部署（`.github/workflows/deploy.yml`）：
+- PR 与 Push 到 `main` 时会自动执行 `npm run typecheck && npm run test` 质量门禁，测试全部通过后才会触发非 PR 事件部署；
+- 需要在 GitHub Repository Settings 中配置：
+  - **Secrets**：`CLOUDFLARE_API_TOKEN`（或 `CF_API_TOKEN`），可选 `CLOUDFLARE_ACCOUNT_ID`（或 `CF_ACCOUNT_ID`）、`KV_NAMESPACE_ID`；
+  - **Variables 或 Secrets**：`TG_ADMIN_ID`（**必填**，CI 不设任何硬编码默认 ID，未配置时将直接报错中止）；
+  - **可选 Variables / Secrets**：`CUSTOM_DOMAINS`（英文逗号分隔的自定义域名列表）。
 
 ### 4. 部署与绑定 Webhook
 
@@ -227,12 +244,26 @@ routes = [
 npm run deploy
 ```
 
-部署成功后，将 Webhook 绑定到你的 Worker（如果绑定了自定义域名，请替换为自定义域名）：
+部署成功后，推荐使用 Worker 内置的受保护端点 `https://<your-domain>/setwebhook` 绑定 Webhook：
+- **鉴权方式**：请求须携带与 `TG_BOT_TOKEN` 一致的管理密钥，支持 `X-Admin-Secret` 请求头（推荐）、`Authorization: Bearer <TG_BOT_TOKEN>` 请求头或 `?secret=<TG_BOT_TOKEN>` 查询参数；
+- **默认目标地址**：未传 `?url=` 参数时，自动绑定为 `https://<host>/webhook`（若配置了 `TG_WEBHOOK_SECRET`，会自动将其同步下发给 Telegram）：
+
 ```bash
+# 方式一：通过 Worker 内置 /setwebhook 端点一键绑定（推荐）
+curl -H "X-Admin-Secret: <YOUR_TG_BOT_TOKEN>" \
+  "https://<your-worker-or-domain>/setwebhook"
+
+# 如需显式指定 Webhook URL，可附加 ?url= 参数：
+curl -H "Authorization: Bearer <YOUR_TG_BOT_TOKEN>" \
+  "https://<your-worker-or-domain>/setwebhook?url=https://<your-domain>/webhook"
+
+# 方式二：直接调用 Telegram Bot API（若配置了 TG_WEBHOOK_SECRET 请一并传入 secret_token）
 curl -F "url=https://<your-worker-or-domain>/webhook" \
-  https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook
+  -F "secret_token=<YOUR_TG_WEBHOOK_SECRET>" \
+  https://api.telegram.org/bot<YOUR_TG_BOT_TOKEN>/setWebhook
 ```
-返回 `{"ok":true,"result":true,"description":"Webhook was set"}` 即表示大功告成！
+
+返回结果中 `"ok":true` 即表示绑定成功！同样可以通过 `X-Admin-Secret` 请求 `https://<your-worker-or-domain>/webhookinfo` 查询当前 Webhook 状态。
 
 在 Telegram 中向你的机器人发送 `/login`，扫码即可开始畅享极速离线与追更！
 
@@ -240,18 +271,25 @@ curl -F "url=https://<your-worker-or-domain>/webhook" \
 
 ## 🧪 质量保证与自动化测试
 
-本项目坚持 **“测试先行，零报错交付”** 准则，所有功能均配备隔离的 Mock 单元测试。
+本项目坚持 **“测试先行，零报错交付”** 准则，所有核心逻辑均配备基于 Vitest 的隔离 Mock 单元测试，并由 GitHub Actions 在每次 PR 与 Push 时自动执行门禁检查。
 
 ```bash
-# 运行 TypeScript 严格模式类型检查
-npm run typecheck
-
-# 运行 Vitest 全量单元测试套件
-npm run test
+# 运行 TypeScript 严格模式类型检查与 Vitest 全量单元测试
+npm run typecheck && npm run test
 ```
 
-- **测试套件**：11 个测试文件（覆盖磁链转换、标题解析、Bangumi 季度推导、多版本聚类、订阅状态机、定时调度比对、数据源解析与播放直链生成等）。
-- **通过率**：**54 / 54 用例 100% 通过**，TypeScript 0 错误。
+### 测试套件覆盖范围（`test/`）
+- `test/parser.test.ts`: 标题正则解析、季度/剧场版/批次边界识别、Base32 转 Hex SHA1 校验与容量格式化
+- `test/magnet.test.ts`: 磁链提取（任意参数顺序）、Base32 规范化、首次暂存 KV 与专属目录清理
+- `test/bangumi.test.ts`: Bangumi 元数据匹配与基于「前传」关系图谱的季度推导
+- `test/mikan.test.ts` & `test/dmhy.test.ts`: 蜜柑计划与动漫花园 RSS XML 解析、超时控制与去重保留多版本
+- `test/aggregator.test.ts`: 多源并发聚合搜索 (`auto` / `mikan` / `dmhy`) 与日语原名回退检索
+- `test/cluster.test.ts`: 发布版本聚类、打分排序算法、选卡与选集卡片渲染
+- `test/session.test.ts` & `test/storage.test.ts`: KV 搜索会话、用户配置、`worker_domain` 保护、待处理磁链详情与短 ID 动作会话
+- `test/subscription.test.ts` & `test/scheduler.test.ts`: 追更订阅 CRUD、季度消歧、定时巡检增量 Diff、失败推送过滤与子请求预算控制
+- `test/path.test.ts` & `test/organize.test.ts`: 115 目录分页列举、`listFilesStrict` 异常保护、路径解析、递归展平及媒体库安全重命名/删除
+- `test/telegram.test.ts` & `test/handlers.test.ts`: Telegram HTML 转义与实体错误降级重试、Fail-Closed ACL、`@bot` 指令与多词片名解析、`<= 64` 字节 `callback_data` 强制校验
+- `test/stream.test.ts`: HMAC-SHA256 Token 签名与恒定时间校验、`/ts` 签名与域名白名单防护、`/play` XSS 防护、M3U8 重写与 `crypto115` UTF-8 往返编解码
 
 ---
 
@@ -263,6 +301,6 @@ npm run test
 - [x] **v1.3**: Telegram 交互式多版本聚类选卡、打分排序算法与单集选集菜单。
 - [x] **v1.4**: 磁力直接发送离线、广告杂鱼自动清洗、专属目录推导与 `/setmagnet` 目录点选。
 - [x] **v1.5**: 接入 115 官方 Chrome 原码直链加解密算法，破解防盗链与 HLS 相对切片动态反代。
-- [x] **v1.6**: 全面升级自适应多端本地播放器（IINA / nPlayer / PotPlayer / VLC / Infuse）Deep Link 调起。
-- [x] **v1.7**: 离线任务生命周期闭环（后台 40 秒自动轮询、进度手动刷新、重复任务自动穿透）。
-- [x] **v1.8**: 全面解耦超千行巨石代码，形成职责单一的微模块领域架构。
+- [x] **v1.6**: 全面升级自适应多端本地播放器（IINA / nPlayer / PotPlayer / VLC / Infuse / MX Player）Deep Link 调起。
+- [x] **v1.7**: 离线任务生命周期闭环（受预算保护的后台短轮询、进度手动刷新、重复任务自动穿透）。
+- [x] **v1.8**: 全面解耦微模块架构，强化 Fail-Closed 权限门禁、Webhook/流媒体签名隔离、严格目录整理安全防护与自动化 CI 质量门禁。

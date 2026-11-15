@@ -3,7 +3,7 @@ main = "src/index.ts"
 compatibility_date = "2024-08-01"
 workers_dev = true
 
-# 自定义域名配置（可选，如需绑定请填入自己的域名并取消注释）
+# 自定义域名配置（可选，如需绑定请填入自己的域名并取消注释；勿添加 /* 后缀或 zone_name）
 # routes = [
 #   { pattern = "api.yourdomain.com", custom_domain = true },
 #   { pattern = "play.yourdomain.com", custom_domain = true }
@@ -14,7 +14,18 @@ kv_namespaces = [
 ]
 
 [vars]
+# 必填：管理员 Telegram 数字 User ID（Fail-Closed 权限控制，未设置或保留占位符时将拒绝所有请求）
 TG_ADMIN_ID = "YOUR_TELEGRAM_USER_ID"
+
+# 可选：固定用于生成播放页 / 串流链接的域名（也可通过 Bot /setdomain 指令保存在 KV 中）
+# WORKER_DOMAIN = "play.yourdomain.com"
+
+# ==============================================================================
+# Worker Secrets（切勿写入此文件！请通过 `npx wrangler secret put <NAME>` 配置）
+# - TG_BOT_TOKEN      （必填）：Telegram Bot Token（同时用作 /setwebhook 与 /webhookinfo 管理接口鉴权）
+# - TG_WEBHOOK_SECRET （推荐）：Telegram Webhook Secret Token，用于严格校验 X-Telegram-Bot-Api-Secret-Token 请求头
+# - STREAM_SECRET     （推荐）：/play、/stream、/ts 的 HMAC-SHA256 独立签名密钥（未配置时回退使用 TG_BOT_TOKEN）
+# ==============================================================================
 
 [triggers]
 crons = ["0 4,16 * * *"] # 每天两次（UTC 04:00 与 16:00，即北京时间 12:00 与 24:00）自动唤醒巡检追更
