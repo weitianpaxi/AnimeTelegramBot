@@ -1,6 +1,17 @@
 import { API_ENDPOINTS } from "../config/constants";
 import { SendMessageOptions, SendPhotoOptions } from "../types/telegram";
 
+/**
+ * Escapes HTML special characters for Telegram HTML parse_mode.
+ */
+export function escapeHtml(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 export class TelegramService {
   private botToken: string;
   private apiBase: string;
@@ -8,6 +19,54 @@ export class TelegramService {
   constructor(botToken: string) {
     this.botToken = botToken;
     this.apiBase = `${API_ENDPOINTS.TELEGRAM_API_BASE}${botToken}`;
+  }
+
+  private isEntityParseError(status: number, errorBody: string): boolean {
+    if (status !== 400) return false;
+    const lower = errorBody.toLowerCase();
+    return (
+      lower.includes("can't parse entities") ||
+      lower.includes("parse entities") ||
+      lower.includes("can't find end of")
+    );
+  }
+
+  private async postTelegramMethod(
+    method: string,
+    payload: Record<string, any>
+  ): Promise<Response | null> {
+    const url = `${this.apiBase}/${method}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) {
+      return res;
+    }
+
+    const errText = await res.text();
+    if (payload.parse_mode && this.isEntityParseError(res.status, errText)) {
+      console.warn(
+        `[Telegram] ${method} entity parse error, retrying without parse_mode:`,
+        errText
+      );
+      const { parse_mode: _ignored, ...plainPayload } = payload;
+      const retryRes = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plainPayload),
+      });
+      if (retryRes.ok) {
+        return retryRes;
+      }
+      console.error(`Failed to ${method} (retry without parse_mode):`, await retryRes.text());
+      return null;
+    }
+
+    console.error(`Failed to ${method}:`, errText);
+    return null;
   }
 
   /**
@@ -19,23 +78,14 @@ export class TelegramService {
     options: SendMessageOptions = { parse_mode: "Markdown" }
   ): Promise<boolean> {
     try {
-      const res = await fetch(`${this.apiBase}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          parse_mode: options.parse_mode,
-          reply_markup: options.reply_markup,
-          disable_web_page_preview: options.disable_web_page_preview,
-        }),
+      const res = await this.postTelegramMethod("sendMessage", {
+        chat_id: chatId,
+        text,
+        parse_mode: options.parse_mode,
+        reply_markup: options.reply_markup,
+        disable_web_page_preview: options.disable_web_page_preview,
       });
-
-      if (!res.ok) {
-        console.error("Failed to sendMessage:", await res.text());
-        return false;
-      }
-      return true;
+      return res !== null;
     } catch (err) {
       console.error("Error in sendMessage:", err);
       return false;
@@ -51,20 +101,14 @@ export class TelegramService {
     options: SendMessageOptions = { parse_mode: "Markdown" }
   ): Promise<number | null> {
     try {
-      const res = await fetch(`${this.apiBase}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          parse_mode: options.parse_mode,
-          reply_markup: options.reply_markup,
-          disable_web_page_preview: options.disable_web_page_preview,
-        }),
+      const res = await this.postTelegramMethod("sendMessage", {
+        chat_id: chatId,
+        text,
+        parse_mode: options.parse_mode,
+        reply_markup: options.reply_markup,
+        disable_web_page_preview: options.disable_web_page_preview,
       });
-
-      if (!res.ok) {
-        console.error("Failed to sendMessageGetId:", await res.text());
+      if (!res) {
         return null;
       }
       const data: any = await res.json();
@@ -84,23 +128,14 @@ export class TelegramService {
     options: SendPhotoOptions = {}
   ): Promise<boolean> {
     try {
-      const res = await fetch(`${this.apiBase}/sendPhoto`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          photo: photoUrl,
-          caption: options.caption,
-          parse_mode: options.parse_mode || "Markdown",
-          reply_markup: options.reply_markup,
-        }),
+      const res = await this.postTelegramMethod("sendPhoto", {
+        chat_id: chatId,
+        photo: photoUrl,
+        caption: options.caption,
+        parse_mode: options.parse_mode ?? "Markdown",
+        reply_markup: options.reply_markup,
       });
-
-      if (!res.ok) {
-        console.error("Failed to sendPhoto:", await res.text());
-        return false;
-      }
-      return true;
+      return res !== null;
     } catch (err) {
       console.error("Error in sendPhoto:", err);
       return false;
@@ -117,24 +152,15 @@ export class TelegramService {
     options: SendMessageOptions = { parse_mode: "Markdown" }
   ): Promise<boolean> {
     try {
-      const res = await fetch(`${this.apiBase}/editMessageText`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          message_id: messageId,
-          text,
-          parse_mode: options.parse_mode,
-          reply_markup: options.reply_markup,
-          disable_web_page_preview: options.disable_web_page_preview,
-        }),
+      const res = await this.postTelegramMethod("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text,
+        parse_mode: options.parse_mode,
+        reply_markup: options.reply_markup,
+        disable_web_page_preview: options.disable_web_page_preview,
       });
-
-      if (!res.ok) {
-        console.error("Failed to editMessageText:", await res.text());
-        return false;
-      }
-      return true;
+      return res !== null;
     } catch (err) {
       console.error("Error in editMessageText:", err);
       return false;

@@ -47,5 +47,7 @@ describe("SearchSessionService", () => {
     expect(retrieved?.sessionId).toBe(session.sessionId);
     expect(retrieved?.clusters.length).toBe(1);
     expect(retrieved?.clusters[0].groupName).toBe("喵萌奶茶屋");
+    expect(session.sessionId.length).toBeLessThanOrEqual(16);
+    expect(await SearchSessionService.getSession(mockKv, "")).toBeNull();
   });
 });

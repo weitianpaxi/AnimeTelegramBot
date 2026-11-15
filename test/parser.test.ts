@@ -136,4 +136,76 @@ describe("Title Parser Utility", () => {
 
     expect(extractMagnetDn("magnet:?xt=urn:btih:123")).toBeUndefined();
   });
+
+  it("should validate 40-char Hex SHA1 hashes in cleanMagnet and reject invalid magnets", () => {
+    expect(cleanMagnet("magnet:?xt=urn:btih:short")).toBe("");
+    expect(cleanMagnet(`magnet:?xt=urn:btih:${"Z".repeat(40)}`)).toBe("");
+    expect(cleanMagnet(`magnet:?xt=urn:btih:${"1".repeat(32)}`)).toBe(""); // invalid Base32 chars
+    expect(cleanMagnet("magnet:?xt=urn:btih:cf5635dde61796e8afbdacfb23e346b2f488dd4")).toBe(""); // 39 chars
+    expect(cleanMagnet("magnet:?dn=nohash")).toBe("");
+    expect(cleanMagnet("not-a-magnet-at-all")).toBe("");
+    expect(cleanMagnet("")).toBe("");
+  });
+
+  it("should not misclassify Title X - YY, Steins;Gate 0 - 01, or dates [02-12] as batch releases", () => {
+    const t1 = parseTitle("[SubGroup] Overlord 2 - 05 [1080p]");
+    expect(t1.isBatch).toBe(false);
+    expect(t1.episodes).toEqual([5]);
+
+    const t1Bare = parseTitle("Title 2 - 05");
+    expect(t1Bare.isBatch).toBe(false);
+    expect(t1Bare.episodes).toEqual([5]);
+
+    const tPart = parseTitle("[SubGroup] Title Part 2 - 05 [1080p]");
+    expect(tPart.isBatch).toBe(false);
+    expect(tPart.episodes).toEqual([5]);
+
+    const tSeason = parseTitle("[SubGroup] Title Season 2 - 05 [1080p]");
+    expect(tSeason.isBatch).toBe(false);
+    expect(tSeason.episodes).toEqual([5]);
+
+    const tSteins = parseTitle("Steins;Gate 0 - 01");
+    expect(tSteins.isBatch).toBe(false);
+    expect(tSteins.episodes).toEqual([1]);
+
+    const tSteinsBracket = parseTitle("[Group] Steins;Gate 0 - 01 [1080p AAC 2.0]");
+    expect(tSteinsBracket.isBatch).toBe(false);
+    expect(tSteinsBracket.episodes).toEqual([1]);
+
+    const tDateOnly = parseTitle("[Group] Some Anime [02-12] [1080p]");
+    expect(tDateOnly.isBatch).toBe(false);
+    expect(tDateOnly.episodes).toEqual([]);
+
+    const tDateWithEp = parseTitle("[Group] Some Anime - 05 [02-12] [1080p]");
+    expect(tDateWithEp.isBatch).toBe(false);
+    expect(tDateWithEp.episodes).toEqual([5]);
+
+    const tFullDate = parseTitle("[Group] Some Anime [2024-02-12] - 07 [1080p]");
+    expect(tFullDate.isBatch).toBe(false);
+    expect(tFullDate.episodes).toEqual([7]);
+
+    const tFinal = parseTitle("[Group] Attack on Titan The Final Season - 01 [1080p]");
+    expect(tFinal.isBatch).toBe(false);
+    expect(tFinal.episodes).toEqual([1]);
+  });
+
+  it("should ignore technical tags such as AAC 2.0, DDP 5.1, and 10 bit during episode extraction", () => {
+    const techOnly = parseTitle("[Group] Anime Movie [WebRip 1080p HEVC 10 bit DDP 5.1 AAC 2.0]");
+    expect(techOnly.isBatch).toBe(false);
+    expect(techOnly.episodes).toEqual([]);
+
+    const techWithEp = parseTitle("[Group] Anime Title - 03 [1080p x265 10-bit DDP 5.1 AAC 2.0]");
+    expect(techWithEp.isBatch).toBe(false);
+    expect(techWithEp.episodes).toEqual([3]);
+
+    const sxxexx = parseTitle("葬送的芙莉莲 S02E09 [1080p DDP 5.1].mkv");
+    expect(sxxexx.isBatch).toBe(false);
+    expect(sxxexx.episodes).toEqual([9]);
+
+    const genuineBatch = parseTitle("[Group] Anime Title [13-24][1080p][AAC 2.0]");
+    expect(genuineBatch.isBatch).toBe(true);
+    expect(genuineBatch.episodes.length).toBe(12);
+    expect(genuineBatch.episodes[0]).toBe(13);
+    expect(genuineBatch.episodes[11]).toBe(24);
+  });
 });

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { formatBytes, parseMikanRssXml } from "../src/services/providers/mikan";
+import { describe, expect, it, vi } from "vitest";
+import { MikanProvider, formatBytes, parseMikanRssXml } from "../src/services/providers/mikan";
 
 describe("Mikan Project RSS Parser", () => {
   const sampleMikanXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -59,5 +59,58 @@ describe("Mikan Project RSS Parser", () => {
 
     const nonExistent = parseMikanRssXml(sampleMikanXml, "喵萌奶茶屋");
     expect(nonExistent).toHaveLength(0);
+  });
+
+  it("should keep all subgroups, qualities, batches, and single episodes deduped only by magnet", () => {
+    const multiXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:torrent="https://mikanani.me/0.1/">
+  <channel>
+    <item>
+      <link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+      <title>[LoliHouse] 猫与龙 - 01 [1080p][简繁内封]</title>
+    </item>
+    <item>
+      <link>https://mikanani.me/Home/Episode/2222222222222222222222222222222222222222</link>
+      <title>[LoliHouse] 猫与龙 - 01-12 [1080p][合集]</title>
+    </item>
+    <item>
+      <link>https://mikanani.me/Home/Episode/3333333333333333333333333333333333333333</link>
+      <title>[喵萌奶茶屋] 猫与龙 - 01 [4K 2160p][繁日双语]</title>
+    </item>
+    <item>
+      <link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+      <title>[LoliHouse] 猫与龙 - 01 [1080p][简繁内封] dup</title>
+    </item>
+  </channel>
+</rss>`;
+
+    const items = parseMikanRssXml(multiXml);
+    expect(items).toHaveLength(3);
+    expect(items.some((i) => !i.isBatch && i.group === "LoliHouse")).toBe(true);
+    expect(items.some((i) => i.isBatch && i.episodes.length === 12)).toBe(true);
+    expect(items.some((i) => i.group === "喵萌奶茶屋" && i.quality === "4K" && i.lang === "CHT")).toBe(true);
+  });
+
+  it("should pass an AbortSignal timeout when fetching Mikan RSS", async () => {
+    const originalFetch = global.fetch;
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => sampleMikanXml,
+    });
+    global.fetch = mockFetch as any;
+
+    try {
+      const provider = new MikanProvider();
+      const results = await provider.search("猫与龙");
+      expect(results).toHaveLength(2);
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining("mikanani.me"),
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+        })
+      );
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

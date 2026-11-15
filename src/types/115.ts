@@ -76,6 +76,6 @@ export interface U115AddDirResponse {
 export interface U115OfflineTaskResponse {
   state: boolean;
   error_msg?: string;
-  errcode?: string;
+  errcode?: string | number;
   result?: any;
 }

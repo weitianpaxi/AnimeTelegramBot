@@ -11,6 +11,8 @@ export interface Env {
   TG_BOT_TOKEN: string;
   TG_ADMIN_ID: string;
   WORKER_DOMAIN?: string;
+  TG_WEBHOOK_SECRET?: string;
+  STREAM_SECRET?: string;
 }
 
 export interface UserConfig {

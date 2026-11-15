@@ -35,23 +35,20 @@ export class SubscriptionService {
   }
 
   /**
-   * Finds a subscription by ID or anime name.
+   * Finds a subscription by ID or anime name, with optional season disambiguation.
    */
-  async getSubscription(idOrName: string): Promise<AnimeSubscription | null> {
+  async getSubscription(
+    idOrName: string,
+    season?: number
+  ): Promise<AnimeSubscription | null> {
     const all = await this.getAllSubscriptions();
-    const query = idOrName.trim().toLowerCase();
-    return (
-      all.find(
-        (s) =>
-          s.id === idOrName ||
-          s.animeName.toLowerCase() === query ||
-          s.officialTitle.toLowerCase() === query
-      ) || null
-    );
+    return all.find((s) => this.matchesSubscription(s, idOrName, season)) || null;
   }
 
   /**
    * Adds or updates an anime subscription in KV.
+   * When updating an existing (officialTitle, season) subscription, preserves existing
+   * downloadedEpisodes unless caller provides a non-empty array.
    */
   async addSubscription(
     data: Omit<AnimeSubscription, "id" | "createdAt" | "lastCheckedAt">
@@ -68,10 +65,25 @@ export class SubscriptionService {
     let sub: AnimeSubscription;
 
     if (existingIdx >= 0) {
-      // Update existing
+      const existing = all[existingIdx];
+      const downloadedEpisodes =
+        Array.isArray(data.downloadedEpisodes) && data.downloadedEpisodes.length > 0
+          ? data.downloadedEpisodes
+          : existing.downloadedEpisodes || [];
+      const targetCid =
+        (!data.targetCid || data.targetCid === "0") &&
+        existing.targetCid &&
+        existing.targetCid !== "0"
+          ? existing.targetCid
+          : data.targetCid;
+
       sub = {
-        ...all[existingIdx],
+        ...existing,
         ...data,
+        japaneseName: data.japaneseName ?? existing.japaneseName,
+        totalEps: data.totalEps ?? existing.totalEps,
+        targetCid,
+        downloadedEpisodes,
         status: "active",
         lastCheckedAt: now,
       };
@@ -93,17 +105,11 @@ export class SubscriptionService {
   }
 
   /**
-   * Removes a subscription by ID or anime name.
+   * Removes a subscription by ID or anime name, with optional season disambiguation.
    */
-  async removeSubscription(idOrName: string): Promise<boolean> {
+  async removeSubscription(idOrName: string, season?: number): Promise<boolean> {
     const all = await this.getAllSubscriptions();
-    const query = idOrName.trim().toLowerCase();
-    const filtered = all.filter(
-      (s) =>
-        s.id !== idOrName &&
-        s.animeName.toLowerCase() !== query &&
-        s.officialTitle.toLowerCase() !== query
-    );
+    const filtered = all.filter((s) => !this.matchesSubscription(s, idOrName, season));
 
     if (filtered.length === all.length) {
       return false;
@@ -123,6 +129,44 @@ export class SubscriptionService {
       all[idx] = sub;
       await this.saveSubscriptions(all);
     }
+  }
+
+  /**
+   * Reads fresh KV state immediately before patching only the matching subscription entry,
+   * preventing lost updates when concurrent operations modify other subscriptions.
+   */
+  async updateSubscriptionProgress(
+    id: string,
+    patch: Partial<AnimeSubscription>
+  ): Promise<void> {
+    const all = await this.getAllSubscriptions();
+    const idx = all.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+
+    all[idx] = {
+      ...all[idx],
+      ...patch,
+      id: all[idx].id,
+      createdAt: all[idx].createdAt,
+    };
+    await this.saveSubscriptions(all);
+  }
+
+  private matchesSubscription(
+    sub: AnimeSubscription,
+    idOrName: string,
+    season?: number
+  ): boolean {
+    if (season !== undefined && sub.season !== season) {
+      return false;
+    }
+    const query = idOrName.trim().toLowerCase();
+    return (
+      sub.id === idOrName ||
+      sub.animeName.toLowerCase() === query ||
+      sub.officialTitle.toLowerCase() === query ||
+      (sub.japaneseName ? sub.japaneseName.toLowerCase() === query : false)
+    );
   }
 
   /**

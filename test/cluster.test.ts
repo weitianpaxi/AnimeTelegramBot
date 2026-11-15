@@ -115,4 +115,50 @@ describe("ReleaseClusterService", () => {
     expect(epPicker.text).toContain("自定义选集下载");
     expect(epPicker.inline_keyboard.length).toBeGreaterThan(0);
   });
+
+  it("should preserve unnumbered movie/OVA releases and prefer higher vN versions within a cluster", () => {
+    const releases: AnimeRelease[] = [
+      {
+        rawTitle: "【喵萌奶茶屋】[某剧场版][1080p][简日双语]",
+        magnet: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        group: "喵萌奶茶屋",
+        episodes: [],
+        isBatch: false,
+        quality: "1080p",
+        lang: "CHS",
+        size: 3 * 1024 * 1024 * 1024,
+      },
+      {
+        rawTitle: "【LoliHouse】[某番][01][1080p][CHS]",
+        magnet: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        group: "LoliHouse",
+        episodes: [1],
+        isBatch: false,
+        quality: "1080p",
+        lang: "CHS",
+        size: 500 * 1024 * 1024,
+      },
+      {
+        rawTitle: "【LoliHouse】[某番][01v2][1080p][CHS]",
+        magnet: "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+        group: "LoliHouse",
+        episodes: [1],
+        isBatch: false,
+        quality: "1080p",
+        lang: "CHS",
+        size: 520 * 1024 * 1024,
+      },
+    ];
+
+    const clusters = ReleaseClusterService.clusterReleases(releases);
+    const movieCluster = clusters.find((c) => c.groupName === "喵萌奶茶屋");
+    expect(movieCluster?.releases).toHaveLength(1);
+    expect(movieCluster?.episodeCount).toBe(1);
+
+    const loliCluster = clusters.find((c) => c.groupName === "LoliHouse");
+    expect(loliCluster?.releases).toHaveLength(1);
+    expect(loliCluster?.releases[0].magnet).toBe(
+      "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc"
+    );
+  });
 });

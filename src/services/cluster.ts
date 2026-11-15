@@ -39,8 +39,15 @@ export class ReleaseClusterService {
       let finalReleases: AnimeRelease[] = [];
 
       if (hasBatch) {
-        // Prioritize batch release(s)
-        const batchRel = groupReleases.filter((r) => r.isBatch);
+        // Prioritize batch release(s), deduped by magnet
+        const seen = new Set<string>();
+        const batchRel = groupReleases.filter((r) => {
+          if (!r.isBatch) return false;
+          const key = r.magnet.toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
         finalReleases = batchRel;
         batchRel.forEach((r) => {
           r.episodes.forEach((ep) => epSet.add(ep));
@@ -50,20 +57,33 @@ export class ReleaseClusterService {
           }
         });
       } else {
-        // Deduplicate single episodes: 1 per episode number
+        // Deduplicate single episodes: 1 per episode number (prefer higher version like v2 over v1)
         const singleMap = new Map<number, AnimeRelease>();
+        const unnumbered: AnimeRelease[] = [];
+        const seenUnnumbered = new Set<string>();
+
         for (const r of groupReleases) {
           if (r.episodes.length > 0) {
             const ep = r.episodes[0];
             epSet.add(ep);
-            if (!singleMap.has(ep)) {
+            const existing = singleMap.get(ep);
+            if (!existing || this.extractReleaseVersion(r.rawTitle) > this.extractReleaseVersion(existing.rawTitle)) {
               singleMap.set(ep, r);
+            }
+          } else {
+            const key = r.magnet.toLowerCase();
+            if (!seenUnnumbered.has(key)) {
+              seenUnnumbered.add(key);
+              unnumbered.push(r);
             }
           }
         }
-        finalReleases = Array.from(singleMap.values()).sort(
-          (a, b) => (a.episodes[0] || 0) - (b.episodes[0] || 0)
-        );
+        finalReleases =
+          singleMap.size > 0
+            ? Array.from(singleMap.values()).sort(
+                (a, b) => (a.episodes[0] || 0) - (b.episodes[0] || 0)
+              )
+            : unnumbered;
         finalReleases.forEach((r) => {
           if (r.size) {
             totalBytes += r.size;
@@ -104,8 +124,8 @@ export class ReleaseClusterService {
     // Language weight
     if (/简日|双语/i.test(c.lang)) score += 50;
     else if (/简繁|内封/i.test(c.lang)) score += 45;
-    else if (/简/i.test(c.lang)) score += 40;
-    else if (/繁/i.test(c.lang)) score += 20;
+    else if (/简|\bCHS\b/i.test(c.lang)) score += 40;
+    else if (/繁|\bCHT\b/i.test(c.lang)) score += 20;
 
     // Batch pack bonus
     if (c.isBatch) score += 30;
@@ -134,5 +154,10 @@ export class ReleaseClusterService {
     score += Math.min(c.episodeCount * 2, 40);
 
     return score;
+  }
+
+  private static extractReleaseVersion(rawTitle: string): number {
+    const match = rawTitle.match(/\d{1,3}v(\d+)/i);
+    return match ? parseInt(match[1], 10) : 1;
   }
 }

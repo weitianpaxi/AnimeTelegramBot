@@ -1,7 +1,13 @@
-import { Env, LoginSession, UserConfig } from "../types";
+import { LoginSession, UserConfig } from "../types";
 import { KV_KEYS } from "../config/constants";
 
+export interface PendingMagnetsPayload {
+  magnets: string[];
+  names: (string | undefined)[];
+}
+
 export class StorageService {
+  private static readonly ACTION_SESSION_PREFIX = "action_sess:";
   private kv: KVNamespace;
 
   constructor(kv: KVNamespace) {
@@ -33,24 +39,25 @@ export class StorageService {
   }
 
   /**
-   * Automatically records or updates the live Worker domain if not explicitly set to custom.
+   * Automatically records or updates the live Worker domain if not explicitly set to a custom domain.
+   * Never persists workers.dev domains or overwrites an existing non-workers.dev domain.
    */
   async updateWorkerDomainIfEmpty(detectedHost: string): Promise<void> {
-    if (!detectedHost) return;
+    const host = detectedHost.trim();
+    if (!host || host.toLowerCase().includes("workers.dev")) return;
+
     const config = (await this.getUserConfig()) || {
       cookie: "",
       updated_at: new Date().toISOString(),
     };
-    // Only upgrade to custom domain; never downgrade a custom domain or persist workers.dev
-    if (detectedHost.includes("weitianshu.me")) {
-      if (config.worker_domain !== "play.weitianshu.me") {
-        config.worker_domain = "play.weitianshu.me";
-        await this.saveUserConfig(config);
-      }
-    } else if (!detectedHost.includes("workers.dev") && (!config.worker_domain || config.worker_domain.includes("workers.dev"))) {
-      config.worker_domain = detectedHost;
-      await this.saveUserConfig(config);
+
+    if (config.worker_domain && !config.worker_domain.toLowerCase().includes("workers.dev")) {
+      return;
     }
+
+    config.worker_domain = host;
+    config.updated_at = new Date().toISOString();
+    await this.saveUserConfig(config);
   }
 
   /**
@@ -84,25 +91,59 @@ export class StorageService {
   }
 
   /**
-   * Saves pending magnets for a user during first-time directory configuration (10 minutes TTL).
+   * Saves pending magnets (and optional display names) for a user during first-time directory configuration (10 minutes TTL).
    */
-  async savePendingMagnets(chatId: number | string, magnets: string[]): Promise<void> {
+  async savePendingMagnets(
+    chatId: number | string,
+    magnets: string[],
+    names?: (string | undefined)[]
+  ): Promise<void> {
     const key = `${KV_KEYS.PENDING_MAGNET_PREFIX}${chatId}`;
-    await this.kv.put(key, JSON.stringify(magnets), { expirationTtl: 600 });
+    const payload: PendingMagnetsPayload = {
+      magnets,
+      names: magnets.map((_, idx) => names?.[idx]),
+    };
+    await this.kv.put(key, JSON.stringify(payload), { expirationTtl: 600 });
   }
 
   /**
-   * Retrieves pending magnets for a user.
+   * Retrieves pending magnets and associated display names (supports legacy string[] and object formats).
    */
-  async getPendingMagnets(chatId: number | string): Promise<string[] | null> {
+  async getPendingMagnetsDetailed(
+    chatId: number | string
+  ): Promise<PendingMagnetsPayload | null> {
     const key = `${KV_KEYS.PENDING_MAGNET_PREFIX}${chatId}`;
     const data = await this.kv.get(key);
     if (!data) return null;
     try {
-      return JSON.parse(data) as string[];
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) {
+        const magnets = parsed.filter((m): m is string => typeof m === "string");
+        return {
+          magnets,
+          names: magnets.map(() => undefined),
+        };
+      }
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.magnets)) {
+        const magnets = parsed.magnets.filter((m: unknown): m is string => typeof m === "string");
+        const rawNames = Array.isArray(parsed.names) ? parsed.names : [];
+        const names = magnets.map((_: string, idx: number) =>
+          typeof rawNames[idx] === "string" ? rawNames[idx] : undefined
+        );
+        return { magnets, names };
+      }
+      return null;
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Retrieves pending magnets for a user (backward-compatible string[] projection).
+   */
+  async getPendingMagnets(chatId: number | string): Promise<string[] | null> {
+    const detailed = await this.getPendingMagnetsDetailed(chatId);
+    return detailed ? detailed.magnets : null;
   }
 
   /**
@@ -111,5 +152,40 @@ export class StorageService {
   async deletePendingMagnets(chatId: number | string): Promise<void> {
     const key = `${KV_KEYS.PENDING_MAGNET_PREFIX}${chatId}`;
     await this.kv.delete(key);
+  }
+
+  /**
+   * Saves a compact action session in KV and returns a short ID (<= 16 chars)
+   * so Telegram callback_data stays strictly under 64 bytes.
+   */
+  async saveActionSession<T>(payload: T, ttlSeconds: number = 86400): Promise<string> {
+    const ts = Date.now().toString(36).slice(-8);
+    let rand = "";
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(4);
+      crypto.getRandomValues(bytes);
+      rand = Array.from(bytes, (b) => (b % 36).toString(36)).join("");
+    } else {
+      rand = Math.random().toString(36).slice(2, 6).padEnd(4, "0").slice(0, 4);
+    }
+    const id = `a_${ts}_${rand}`;
+    const key = `${StorageService.ACTION_SESSION_PREFIX}${id}`;
+    await this.kv.put(key, JSON.stringify(payload), { expirationTtl: ttlSeconds });
+    return id;
+  }
+
+  /**
+   * Retrieves a compact action session payload by short ID.
+   */
+  async getActionSession<T>(id: string): Promise<T | null> {
+    if (!id) return null;
+    const key = `${StorageService.ACTION_SESSION_PREFIX}${id}`;
+    const data = await this.kv.get(key);
+    if (!data) return null;
+    try {
+      return JSON.parse(data) as T;
+    } catch {
+      return null;
+    }
   }
 }

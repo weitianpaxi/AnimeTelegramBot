@@ -4,6 +4,7 @@ export interface AnimeSubscription {
   id: string; // e.g. "sub_400602" or hash
   animeName: string; // User input query (e.g. "芙莉莲")
   officialTitle: string; // Bangumi official name (e.g. "葬送的芙莉莲")
+  japaneseName?: string; // Bangumi original title (e.g. "葬送のフリーレン")
   subgroup?: string; // e.g. "喵萌奶茶屋" or empty
   season: number; // Season number (e.g. 1)
   targetCid: string; // 115 target folder CID

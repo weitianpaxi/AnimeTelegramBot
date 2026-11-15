@@ -1,17 +1,14 @@
 import { API_ENDPOINTS, DEFAULT_USER_AGENT } from "../../config/constants";
 import { AnimeProvider, AnimeRelease } from "../../types";
-import { cleanMagnet, cleanXmlString, parseTitle } from "../../utils/parser";
+import {
+  cleanMagnet,
+  cleanXmlString,
+  filterAndDedupeReleases,
+  formatBytes,
+  parseTitle,
+} from "../../utils/parser";
 
-export function formatBytes(bytes?: number): string {
-  if (!bytes || isNaN(bytes) || bytes <= 0) return "";
-  const kb = bytes / 1024;
-  const mb = kb / 1024;
-  if (mb < 1024) {
-    return `${mb.toFixed(1)} MB`;
-  }
-  const gb = mb / 1024;
-  return `${gb.toFixed(2)} GB`;
-}
+export { formatBytes };
 
 export class MikanProvider implements AnimeProvider {
   readonly name = "mikan";
@@ -29,6 +26,7 @@ export class MikanProvider implements AnimeProvider {
           "User-Agent": DEFAULT_USER_AGENT,
           Accept: "application/rss+xml, application/xml, text/xml, */*",
         },
+        signal: AbortSignal.timeout(8000),
       });
 
       if (!res.ok) {
@@ -106,62 +104,5 @@ export function parseMikanRssXml(
     }
   }
 
-  // Filter by subgroup keyword if provided
-  let filtered = items;
-  if (subgroup) {
-    const lowerSub = subgroup.toLowerCase();
-    filtered = items.filter(
-      (it) =>
-        it.rawTitle.toLowerCase().includes(lowerSub) ||
-        it.group.toLowerCase().includes(lowerSub)
-    );
-  }
-
-  if (filtered.length === 0) {
-    return [];
-  }
-
-  // Priority 1: Check for batch packages
-  const batches = filtered.filter((it) => it.isBatch && it.episodes.length > 0);
-  if (batches.length > 0) {
-    batches.sort((a, b) => b.episodes.length - a.episodes.length);
-    console.log(
-      `[Mikan Parse] Prioritizing batch release: "${batches[0].rawTitle}" (${batches[0].episodes.length} eps)`
-    );
-    return [batches[0]];
-  }
-
-  // Priority 2: Collect single episodes and deduplicate
-  const epMap = new Map<number, AnimeRelease>();
-  const unnumberedItems: AnimeRelease[] = [];
-
-  for (const it of filtered) {
-    if (it.episodes.length > 0) {
-      const ep = it.episodes[0];
-      if (!epMap.has(ep)) {
-        epMap.set(ep, it);
-      }
-    } else {
-      unnumberedItems.push(it);
-    }
-  }
-
-  if (epMap.size > 0) {
-    const sortedEps = Array.from(epMap.keys()).sort((a, b) => a - b);
-    const deduplicated = sortedEps.map((ep) => epMap.get(ep)!);
-    console.log(`[Mikan Parse] Found single episodes: ${sortedEps.join(", ")}`);
-    return deduplicated;
-  }
-
-  // If no numbered episodes found, return filtered items (deduped by magnet)
-  const seenMagnets = new Set<string>();
-  const result: AnimeRelease[] = [];
-  for (const it of filtered) {
-    if (!seenMagnets.has(it.magnet)) {
-      seenMagnets.add(it.magnet);
-      result.push(it);
-    }
-  }
-
-  return result;
+  return filterAndDedupeReleases(items, subgroup);
 }

@@ -11,7 +11,16 @@ export class SearchSessionService {
     kv: KVNamespace,
     data: Omit<SearchSessionData, "sessionId" | "createdAt">
   ): Promise<SearchSessionData> {
-    const sessionId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const ts = Date.now().toString(36).slice(-8);
+    let rand = "";
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(4);
+      crypto.getRandomValues(bytes);
+      rand = Array.from(bytes, (b) => (b % 36).toString(36)).join("");
+    } else {
+      rand = Math.random().toString(36).slice(2, 6).padEnd(4, "0").slice(0, 4);
+    }
+    const sessionId = `s_${ts}_${rand}`;
     const session: SearchSessionData = {
       ...data,
       sessionId,
@@ -33,6 +42,7 @@ export class SearchSessionService {
     kv: KVNamespace,
     sessionId: string
   ): Promise<SearchSessionData | null> {
+    if (!sessionId) return null;
     try {
       const key = `${this.PREFIX}${sessionId}`;
       const raw = await kv.get(key);
