@@ -1,10 +1,16 @@
 import { Env } from "../../types";
 import { StorageService } from "../../services/storage";
 import { SubscriptionService } from "../../services/subscription";
-import { TelegramService } from "../../services/telegram";
+import { escapeHtml, TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
 import { SearchSessionService } from "../../services/searchSession";
 import { renderClusterSelectionCard, renderEpisodePicker } from "../card";
+import {
+  analyzeOfflinePushResult,
+  DeleteActionPayload,
+  formatOfflinePushSummaryText,
+  SubQuickActionPayload,
+} from "../magnetShared";
 
 export async function handleSelClsCallback(
   tg: TelegramService,
@@ -45,62 +51,86 @@ export async function handleSelClsCallback(
   const targetCid = await client.ensureAnimeDir(session.officialTitle, session.season, rootCid);
   const magnets = cluster.releases.map((r) => r.magnet);
   const pushRes = await client.addOfflineTasks(magnets, targetCid);
+  const analysis = analyzeOfflinePushResult(pushRes, magnets.length);
 
   const savePathDisplay = rootPath
     ? `${rootPath}/${session.officialTitle}/Season ${session.season}/`
     : `/${session.officialTitle}/Season ${session.season}/`;
 
-  if (chatId && messageId) {
-    if (pushRes.state) {
+  if (analysis.overallOk) {
+    if (chatId && messageId) {
+      const subActionId = await storage.saveActionSession<SubQuickActionPayload>({
+        cid: targetCid,
+        animeName: session.animeName,
+        officialTitle: session.officialTitle,
+        japaneseName: session.originalTitle,
+        subgroup: cluster.groupName,
+        season: session.season,
+        totalEps: session.totalEps,
+      });
+
+      const delActionId = await storage.saveActionSession<DeleteActionPayload>({
+        cid: targetCid,
+        name: session.officialTitle,
+        officialTitle: session.officialTitle,
+        season: session.season,
+      });
+
+      const heading = analysis.allAlreadyExists
+        ? `✅ <b>【${escapeHtml(cluster.groupName)}】版本任务已存在于 115 离线队列！</b>`
+        : `✅ <b>【${escapeHtml(cluster.groupName)}】版本已推送到 115 网盘！</b>`;
+      const summaryNote = formatOfflinePushSummaryText(analysis, magnets.length);
+
       await tg.editMessageText(
         chatId,
         messageId,
-        `✅ *【${cluster.groupName}】版本已推送到 115 网盘！*\n\n` +
-          `🎬 *作品*：《${session.officialTitle}》 (Season ${session.season})\n` +
-          `🏷️ *字幕组*：${cluster.groupName}\n` +
-          `📺 *画质语言*：${cluster.quality} • ${cluster.lang}\n` +
-          `📁 *保存目录*：\`${savePathDisplay}\`\n` +
-          `🔢 *推送数量*：${magnets.length} 个任务 (${cluster.totalSizeFormatted})\n\n` +
+        `${heading}\n\n` +
+          `🎬 <b>作品</b>：《${escapeHtml(session.officialTitle)}》 (Season ${session.season})\n` +
+          `🏷️ <b>字幕组</b>：${escapeHtml(cluster.groupName)}\n` +
+          `📺 <b>画质语言</b>：${escapeHtml(cluster.quality)} • ${escapeHtml(cluster.lang)}\n` +
+          `📁 <b>保存目录</b>：<code>${escapeHtml(savePathDisplay)}</code>\n` +
+          `🔢 <b>推送数量</b>：${magnets.length} 个任务 (${escapeHtml(cluster.totalSizeFormatted)})` +
+          `${summaryNote}\n\n` +
           `电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`,
         {
-          parse_mode: "Markdown",
+          parse_mode: "HTML",
           reply_markup: {
             inline_keyboard: [
               [
                 {
                   text: "🔔 订阅此版本追更",
-                  callback_data: `sub_quick:${targetCid}:${session.officialTitle}:${cluster.groupName}`,
+                  callback_data: `sub_q:${subActionId}`,
                 },
                 {
                   text: "🗑️ 撤销/删除",
-                  callback_data: `ask_delete:${targetCid}:${session.officialTitle}`,
+                  callback_data: `ask_del:${delActionId}`,
                 },
               ],
             ],
           },
         }
       );
-    } else {
-      await tg.editMessageText(
-        chatId,
-        messageId,
-        `❌ *推送离线任务失败*：${pushRes.error_msg || "未知错误"}\n\n请检查 115 空间是否充足。`,
-        { parse_mode: "Markdown" }
-      );
     }
-  }
 
-  // Auto organize in background
-  try {
-    await new Promise((r) => setTimeout(r, 2500));
-    await client.organizeSeasonDir(
-      session.animeName,
-      session.season,
-      targetCid,
-      rootCid,
-      session.officialTitle
+    // Auto organize in background only when push succeeded
+    try {
+      await new Promise((r) => setTimeout(r, 2500));
+      await client.organizeSeasonDir(
+        session.animeName,
+        session.season,
+        targetCid,
+        rootCid,
+        session.officialTitle
+      );
+    } catch {}
+  } else if (chatId && messageId) {
+    await tg.editMessageText(
+      chatId,
+      messageId,
+      `❌ <b>推送离线任务失败</b>：${escapeHtml(analysis.firstError || pushRes.error_msg || "未知错误")}\n\n请检查 115 空间是否充足。`,
+      { parse_mode: "HTML" }
     );
-  } catch {}
+  }
 }
 
 export async function handleEpMenuCallback(
@@ -124,7 +154,7 @@ export async function handleEpMenuCallback(
   const { text, inline_keyboard } = renderEpisodePicker(session, clusterId);
   if (chatId && messageId) {
     await tg.editMessageText(chatId, messageId, text, {
-      parse_mode: "Markdown",
+      parse_mode: "HTML",
       reply_markup: { inline_keyboard },
     });
   }
@@ -170,29 +200,70 @@ export async function handlePickEpCallback(
   const rootCid = config.anime_root_cid || "0";
   const rootPath = config.anime_root_path || "";
   const targetCid = await client.ensureAnimeDir(session.officialTitle, session.season, rootCid);
-  await client.addOfflineTasks([targetRel.magnet], targetCid);
+  const pushRes = await client.addOfflineTasks([targetRel.magnet], targetCid);
+  const analysis = analyzeOfflinePushResult(pushRes, 1);
 
   const savePathDisplay = rootPath
     ? `${rootPath}/${session.officialTitle}/Season ${session.season}/`
     : `/${session.officialTitle}/Season ${session.season}/`;
 
-  if (chatId && messageId) {
+  if (analysis.overallOk) {
+    const heading = analysis.allAlreadyExists
+      ? `✅ <b>第 ${String(epNum).padStart(2, "0")} 集已在 115 离线队列中！</b>`
+      : `✅ <b>第 ${String(epNum).padStart(2, "0")} 集已推送到 115 网盘！</b>`;
+
+    if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `${heading}\n\n` +
+          `🎬 <b>作品</b>：《${escapeHtml(session.officialTitle)}》 (Season ${session.season})\n` +
+          `📺 <b>集数</b>：第 <b>${epNum}</b> 集\n` +
+          `🏷️ <b>字幕组</b>：${escapeHtml(cluster.groupName)}\n` +
+          `📁 <b>保存目录</b>：<code>${escapeHtml(savePathDisplay)}</code>\n\n` +
+          `电视端挂载（Infuse / Emby）刷新后即可直接播放！`,
+        {
+          parse_mode: "HTML",
+          reply_markup: {
+            inline_keyboard: [
+              [
+                {
+                  text: "🔢 继续挑选其它集数",
+                  callback_data: `ep_menu:${sessionId}:${clusterId}`,
+                },
+                {
+                  text: "🔙 返回版本列表",
+                  callback_data: `back_cls:${sessionId}`,
+                },
+              ],
+            ],
+          },
+        }
+      );
+    }
+
+    try {
+      await new Promise((r) => setTimeout(r, 2500));
+      await client.organizeSeasonDir(
+        session.animeName,
+        session.season,
+        targetCid,
+        rootCid,
+        session.officialTitle
+      );
+    } catch {}
+  } else if (chatId && messageId) {
     await tg.editMessageText(
       chatId,
       messageId,
-      `✅ *第 ${String(epNum).padStart(2, "0")} 集已推送到 115 网盘！*\n\n` +
-        `🎬 *作品*：《${session.officialTitle}》 (Season ${session.season})\n` +
-        `📺 *集数*：第 *${epNum}* 集\n` +
-        `🏷️ *字幕组*：${cluster.groupName}\n` +
-        `📁 *保存目录*：\`${savePathDisplay}\`\n\n` +
-        `电视端挂载（Infuse / Emby）刷新后即可直接播放！`,
+      `❌ <b>第 ${String(epNum).padStart(2, "0")} 集推送失败</b>：${escapeHtml(analysis.firstError || pushRes.error_msg || "未知错误")}\n\n请检查 115 空间或登录凭证后重试。`,
       {
-        parse_mode: "Markdown",
+        parse_mode: "HTML",
         reply_markup: {
           inline_keyboard: [
             [
               {
-                text: "🔢 继续挑选其它集数",
+                text: "🔢 返回选集",
                 callback_data: `ep_menu:${sessionId}:${clusterId}`,
               },
               {
@@ -205,17 +276,6 @@ export async function handlePickEpCallback(
       }
     );
   }
-
-  try {
-    await new Promise((r) => setTimeout(r, 2500));
-    await client.organizeSeasonDir(
-      session.animeName,
-      session.season,
-      targetCid,
-      rootCid,
-      session.officialTitle
-    );
-  } catch {}
 }
 
 export async function handleSubClsCallback(
@@ -244,6 +304,18 @@ export async function handleSubClsCallback(
   }
 
   const config = await storage.getUserConfig();
+  let targetCid = "";
+  if (config?.cookie) {
+    try {
+      const client = new U115Client(config.cookie);
+      const rootCid = config.anime_root_cid || "0";
+      targetCid = await client.ensureAnimeDir(session.officialTitle, session.season, rootCid);
+    } catch (err) {
+      console.warn("[sub_cls] Failed to resolve targetCid via ensureAnimeDir:", err);
+      targetCid = "";
+    }
+  }
+
   const rootPath = config?.anime_root_path || "";
   const targetPath = rootPath
     ? `${rootPath}/${session.officialTitle}/Season ${session.season}/`
@@ -252,11 +324,13 @@ export async function handleSubClsCallback(
   await subService.addSubscription({
     animeName: session.animeName,
     officialTitle: session.officialTitle,
+    japaneseName: session.originalTitle || undefined,
     subgroup: cluster.groupName,
     season: session.season,
-    targetCid: "0",
+    targetCid,
     targetPath,
     downloadedEpisodes: [],
+    totalEps: session.totalEps,
     source: config?.preferred_source || "auto",
     status: "active",
   });
@@ -265,11 +339,12 @@ export async function handleSubClsCallback(
   if (chatId) {
     await tg.sendMessage(
       chatId,
-      `🔔 *《${session.officialTitle}》已开启追更！*\n\n` +
-        `🏷️ *锁定字幕组*：${cluster.groupName}\n` +
-        `📺 *画质*：${cluster.quality}\n` +
-        `📁 *保存目录*：\`${targetPath}\`\n\n` +
-        `系统每 12 小时会自动在云端巡检并下载该字幕组发布的最新单集！`
+      `🔔 <b>《${escapeHtml(session.officialTitle)}》已开启追更！</b>\n\n` +
+        `🏷️ <b>锁定字幕组</b>：${escapeHtml(cluster.groupName)}\n` +
+        `📺 <b>画质</b>：${escapeHtml(cluster.quality)}\n` +
+        `📁 <b>保存目录</b>：<code>${escapeHtml(targetPath)}</code>\n\n` +
+        `系统每 12 小时会自动在云端巡检并下载该字幕组发布的最新单集！`,
+      { parse_mode: "HTML" }
     );
   }
 }
@@ -293,7 +368,7 @@ export async function handleBackClsCallback(
   const { text, inline_keyboard } = renderClusterSelectionCard(session);
   if (chatId && messageId) {
     await tg.editMessageText(chatId, messageId, text, {
-      parse_mode: "Markdown",
+      parse_mode: "HTML",
       reply_markup: { inline_keyboard },
     });
   }

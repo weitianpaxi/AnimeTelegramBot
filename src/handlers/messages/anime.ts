@@ -1,4 +1,4 @@
-import { TelegramService } from "../../services/telegram";
+import { escapeHtml, TelegramService } from "../../services/telegram";
 import { StorageService } from "../../services/storage";
 import { U115Client } from "../../services/u115";
 import { BangumiService } from "../../services/bangumi";
@@ -6,6 +6,12 @@ import { ReleaseClusterService } from "../../services/cluster";
 import { SearchSessionService } from "../../services/searchSession";
 import { searchAnimeResources } from "../../services/aggregator";
 import { renderClusterSelectionCard } from "../card";
+import {
+  analyzeOfflinePushResult,
+  DeleteActionPayload,
+  formatOfflinePushSummaryText,
+  SubQuickActionPayload,
+} from "../magnetShared";
 
 export async function handleSearchCommand(
   tg: TelegramService,
@@ -15,11 +21,17 @@ export async function handleSearchCommand(
 ): Promise<void> {
   const config = await storage.getUserConfig();
   if (!config || !config.cookie) {
-    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    await tg.sendMessage(chatId, "❌ 请先发送 <code>/login</code> 完成 115 扫码登录！", {
+      parse_mode: "HTML",
+    });
     return;
   }
 
-  await tg.sendMessage(chatId, `🔍 正在通过 Bangumi 检索《*${name}*》的权威元数据与发布版本...`);
+  await tg.sendMessage(
+    chatId,
+    `🔍 正在通过 Bangumi 检索《<b>${escapeHtml(name)}</b>》的权威元数据与发布版本...`,
+    { parse_mode: "HTML" }
+  );
 
   let officialName = name;
   let originalTitle = "";
@@ -52,13 +64,19 @@ export async function handleSearchCommand(
   });
 
   if (searchRes.releases.length === 0) {
-    await tg.sendMessage(chatId, `❌ 未找到匹配《*${name}*》的有效资源，请尝试更换关键词。`);
+    await tg.sendMessage(
+      chatId,
+      `❌ 未找到匹配《<b>${escapeHtml(name)}</b>》的有效资源，请尝试更换关键词。`,
+      { parse_mode: "HTML" }
+    );
     return;
   }
 
   const clusters = ReleaseClusterService.clusterReleases(searchRes.releases);
   if (clusters.length === 0) {
-    await tg.sendMessage(chatId, `❌ 未能解析出有效版本，请稍后重试。`);
+    await tg.sendMessage(chatId, `❌ 未能解析出有效版本，请稍后重试。`, {
+      parse_mode: "HTML",
+    });
     return;
   }
 
@@ -76,7 +94,7 @@ export async function handleSearchCommand(
 
   const { text, inline_keyboard } = renderClusterSelectionCard(session);
   await tg.sendMessage(chatId, text, {
-    parse_mode: "Markdown",
+    parse_mode: "HTML",
     reply_markup: { inline_keyboard },
   });
 }
@@ -90,12 +108,16 @@ export async function handleDownloadCommand(
 ): Promise<void> {
   const config = await storage.getUserConfig();
   if (!config || !config.cookie) {
-    await tg.sendMessage(chatId, "❌ 请先发送 `/login` 完成 115 扫码登录！");
+    await tg.sendMessage(chatId, "❌ 请先发送 <code>/login</code> 完成 115 扫码登录！", {
+      parse_mode: "HTML",
+    });
     return;
   }
 
-  const groupTip = group ? ` (字幕组: *${group}*)` : "";
-  await tg.sendMessage(chatId, `🔍 正在检索《*${name}*》${groupTip}...`);
+  const groupTip = group ? ` (字幕组: <b>${escapeHtml(group)}</b>)` : "";
+  await tg.sendMessage(chatId, `🔍 正在检索《<b>${escapeHtml(name)}</b>》${groupTip}...`, {
+    parse_mode: "HTML",
+  });
 
   let officialName = name;
   let originalTitle = "";
@@ -117,10 +139,11 @@ export async function handleDownloadCommand(
       totalEps = bgmMeta.totalEps;
       score = bgmMeta.score;
 
-      const yearText = year ? ` (${year})` : "";
+      const yearText = year ? ` (${escapeHtml(year)})` : "";
       const epsText = totalEps ? `，全 ${totalEps} 集` : "";
-      const seasonDisplay = realSeason > 1 ? ` Season ${realSeason}` : isMultiSeason ? ` Season 1` : "";
-      bgmInfoText = `\n🏷️ *Bangumi 识别*：《${officialName}》${seasonDisplay}${yearText}${epsText}`;
+      const seasonDisplay =
+        realSeason > 1 ? ` Season ${realSeason}` : isMultiSeason ? ` Season 1` : "";
+      bgmInfoText = `\n🏷️ <b>Bangumi 识别</b>：《${escapeHtml(officialName)}》${seasonDisplay}${yearText}${epsText}`;
     }
   } catch (err) {
     console.warn("[Bangumi] Match failed in handleDownloadCommand:", err);
@@ -139,7 +162,8 @@ export async function handleDownloadCommand(
   if (results.length === 0) {
     await tg.sendMessage(
       chatId,
-      `❌ 未找到匹配《*${name}*》${group ? ` (字幕组: ${group})` : ""} 的有效资源，请尝试缩短或更换关键词。`
+      `❌ 未找到匹配《<b>${escapeHtml(name)}</b>》${group ? ` (字幕组: ${escapeHtml(group)})` : ""} 的有效资源，请尝试缩短或更换关键词。`,
+      { parse_mode: "HTML" }
     );
     return;
   }
@@ -161,39 +185,44 @@ export async function handleDownloadCommand(
 
       const { text, inline_keyboard } = renderClusterSelectionCard(session);
       await tg.sendMessage(chatId, text, {
-        parse_mode: "Markdown",
+        parse_mode: "HTML",
         reply_markup: { inline_keyboard },
       });
       return;
     }
   }
 
-  const sizeText = totalSizeFormatted ? ` (约 *${totalSizeFormatted}*)` : "";
+  const sizeText = totalSizeFormatted ? ` (约 <b>${escapeHtml(totalSizeFormatted)}</b>)` : "";
   await tg.sendMessage(
     chatId,
-    `📦 找到 *${results.length}* 个有效资源${sizeText}，来自【*${sourceUsed}*】\n正在 115 网盘中创建目录并提交离线任务...`
+    `📦 找到 <b>${results.length}</b> 个有效资源${sizeText}，来自【<b>${escapeHtml(sourceUsed)}</b>】\n正在 115 网盘中创建目录并提交离线任务...`,
+    { parse_mode: "HTML" }
   );
 
   const client = new U115Client(config.cookie);
   const rootCid = config.anime_root_cid || "0";
   const rootPath = config.anime_root_path || "";
-  const targetCid = await client.ensureAnimeDir(officialName, realSeason, rootCid);
+
+  let targetCid: string;
+  try {
+    targetCid = await client.ensureAnimeDir(officialName, realSeason, rootCid);
+  } catch (err: any) {
+    await tg.sendMessage(
+      chatId,
+      `❌ <b>创建 115 目标目录失败</b>：${escapeHtml(err?.message || String(err))}`,
+      { parse_mode: "HTML" }
+    );
+    return;
+  }
 
   const magnets = results.map((r) => r.magnet);
   const pushRes = await client.addOfflineTasks(magnets, targetCid);
+  const analysis = analyzeOfflinePushResult(pushRes, magnets.length);
 
-  if (pushRes.state) {
+  if (analysis.overallOk) {
     const isBatch = results.some((r) => r.isBatch);
     const summaryType = isBatch ? "合集打包" : "单集列表";
-
-    let detailedResultText = "";
-    if (Array.isArray(pushRes.result)) {
-      const successCount = pushRes.result.filter((r: any) => r.state).length;
-      const failCount = pushRes.result.length - successCount;
-      if (failCount > 0) {
-        detailedResultText = `\n⚠️ *注意*：成功 ${successCount} 个，失败 ${failCount} 个`;
-      }
-    }
+    const detailedResultText = formatOfflinePushSummaryText(analysis, magnets.length);
 
     const sampleTitle = results[0].rawTitle;
     const shortTitle = sampleTitle.length > 50 ? sampleTitle.slice(0, 48) + "..." : sampleTitle;
@@ -201,29 +230,50 @@ export async function handleDownloadCommand(
       ? `${rootPath}/${officialName}/Season ${realSeason}/`
       : `/${officialName}/Season ${realSeason}/`;
 
+    const subActionId = await storage.saveActionSession<SubQuickActionPayload>({
+      cid: targetCid,
+      animeName: name,
+      officialTitle: officialName,
+      japaneseName: originalTitle || undefined,
+      subgroup: group || undefined,
+      season: realSeason,
+      totalEps,
+    });
+
+    const delActionId = await storage.saveActionSession<DeleteActionPayload>({
+      cid: targetCid,
+      name: officialName,
+      officialTitle: officialName,
+      season: realSeason,
+    });
+
+    const heading = analysis.allAlreadyExists
+      ? `✅ <b>离线任务已存在于 115 队列！</b>`
+      : `✅ <b>全部任务已推送到 115 网盘！</b>`;
+
     await tg.sendMessage(
       chatId,
-      `✅ *全部任务已推送到 115 网盘！*\n\n` +
-        `🎬 *作品*：《${officialName}》\n` +
-        `🌐 *数据来源*：${sourceUsed}${bgmInfoText}\n` +
-        `📁 *保存目录*：\`${savePathDisplay}\`\n` +
-        `📥 *资源模式*：${summaryType}\n` +
-        `🔢 *推送数量*：${magnets.length} 个任务${sizeText}${detailedResultText}\n` +
-        `📌 *示例发布*：\`${shortTitle}\`\n\n` +
-        `💡 *提示*：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n\`/organize ${officialName}\`\n\n` +
+      `${heading}\n\n` +
+        `🎬 <b>作品</b>：《${escapeHtml(officialName)}》\n` +
+        `🌐 <b>数据来源</b>：${escapeHtml(sourceUsed)}${bgmInfoText}\n` +
+        `📁 <b>保存目录</b>：<code>${escapeHtml(savePathDisplay)}</code>\n` +
+        `📥 <b>资源模式</b>：${summaryType}\n` +
+        `🔢 <b>推送数量</b>：${magnets.length} 个任务${sizeText}${detailedResultText}\n` +
+        `📌 <b>示例发布</b>：<code>${escapeHtml(shortTitle)}</code>\n\n` +
+        `💡 <b>提示</b>：下载完成后若需提取子文件夹并批量重命名为刮削格式，可随时发送：\n<code>/organize ${escapeHtml(officialName)}</code>\n\n` +
         `📺 电视端挂载（Infuse / Emby / Kodi）刷新后即可直接播放！`,
       {
-        parse_mode: "Markdown",
+        parse_mode: "HTML",
         reply_markup: {
           inline_keyboard: [
             [
               {
                 text: "🔔 订阅此作品自动追更",
-                callback_data: `sub_quick:${targetCid}:${officialName}:${group}`,
+                callback_data: `sub_q:${subActionId}`,
               },
               {
                 text: "🗑️ 撤销/删除",
-                callback_data: `ask_delete:${targetCid}:${officialName}`,
+                callback_data: `ask_del:${delActionId}`,
               },
             ],
           ],
@@ -238,15 +288,16 @@ export async function handleDownloadCommand(
       // non-blocking
     }
   } else {
-    const errorDetail = pushRes.error_msg || JSON.stringify(pushRes);
+    const errorDetail = analysis.firstError || pushRes.error_msg || JSON.stringify(pushRes);
     const sampleMagnet = magnets[0] || "无";
     await tg.sendMessage(
       chatId,
-      `❌ *推送离线任务失败*\n\n` +
-        `⚠️ *错误原因*：${errorDetail}\n` +
-        `📁 *目标目录 CID*：\`${targetCid}\`\n` +
-        `🔗 *示例磁链*：\`${sampleMagnet}\`\n\n` +
-        `💡 提示：如果提示链接错误，请检查 115 账号空间是否充足或 Cookie 是否已过期。`
+      `❌ <b>推送离线任务失败</b>\n\n` +
+        `⚠️ <b>错误原因</b>：${escapeHtml(errorDetail)}\n` +
+        `📁 <b>目标目录 CID</b>：<code>${escapeHtml(targetCid)}</code>\n` +
+        `🔗 <b>示例磁链</b>：<code>${escapeHtml(sampleMagnet)}</code>\n\n` +
+        `💡 提示：如果提示链接错误，请检查 115 账号空间是否充足或 Cookie 是否已过期。`,
+      { parse_mode: "HTML" }
     );
   }
 }

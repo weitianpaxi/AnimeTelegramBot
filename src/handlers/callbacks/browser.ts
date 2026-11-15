@@ -1,10 +1,9 @@
 import { Env, InlineKeyboardButton, UserConfig } from "../../types";
 import { StorageService } from "../../services/storage";
-import { TelegramService } from "../../services/telegram";
+import { escapeHtml, TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
-import { extractMagnetDn, formatBytes } from "../../utils/parser";
-import { generateStreamToken } from "../../utils/security";
-import { getPlayDomain } from "../stream";
+import { executeMagnetOfflinePush } from "../magnetShared";
+import { pollMagnetTaskUntilComplete } from "../messages/magnet";
 
 export async function renderFolderBrowser(
   client: U115Client,
@@ -14,12 +13,15 @@ export async function renderFolderBrowser(
   const { folders, currentPath, parentCid } = await client.listSubFolders(cid);
   const browsePrefix = targetType === "magnet" ? "browse_mag_dir" : "browse_dir";
   const selectPrefix = targetType === "magnet" ? "select_mag_dir" : "select_dir";
-  const titleLabel = targetType === "magnet" ? "🧲 *选择磁链直下默认保存目录*" : "📁 *选择动漫默认保存目录*";
+  const titleLabel =
+    targetType === "magnet"
+      ? "🧲 <b>选择磁链直下默认保存目录</b>"
+      : "📁 <b>选择动漫默认保存目录</b>";
 
   const text =
     `${titleLabel}\n\n` +
-    `📍 *当前路径*：\`${currentPath}\`\n` +
-    `🔢 *当前 CID*：\`${cid}\`\n\n` +
+    `📍 <b>当前路径</b>：<code>${escapeHtml(currentPath)}</code>\n` +
+    `🔢 <b>当前 CID</b>：<code>${escapeHtml(cid)}</code>\n\n` +
     `请在下方点击子文件夹进入，或直接设为保存目录：`;
 
   const keyboard: InlineKeyboardButton[][] = [];
@@ -78,7 +80,7 @@ export async function handleBrowseDirCallback(
 
   if (chatId && messageId) {
     await tg.editMessageText(chatId, messageId, text, {
-      parse_mode: "Markdown",
+      parse_mode: "HTML",
       reply_markup: { inline_keyboard },
     });
   }
@@ -120,11 +122,11 @@ export async function handleSelectDirCallback(
     await tg.editMessageText(
       chatId,
       messageId,
-      `🎉 *动漫默认保存目录设置成功！*\n\n` +
-        `📁 *保存路径*：\`${currentPath}\`\n` +
-        `🔢 *目录 CID*：\`${cid}\`\n\n` +
-        `📺 以后所有动漫下载将自动保存在：\n\`${sampleDir}\``,
-      { parse_mode: "Markdown" }
+      `🎉 <b>动漫默认保存目录设置成功！</b>\n\n` +
+        `📁 <b>保存路径</b>：<code>${escapeHtml(currentPath)}</code>\n` +
+        `🔢 <b>目录 CID</b>：<code>${escapeHtml(cid)}</code>\n\n` +
+        `📺 以后所有动漫下载将自动保存在：\n<code>${escapeHtml(sampleDir)}</code>`,
+      { parse_mode: "HTML" }
     );
   }
 }
@@ -150,7 +152,7 @@ export async function handleBrowseMagDirCallback(
 
   if (chatId && messageId) {
     await tg.editMessageText(chatId, messageId, text, {
-      parse_mode: "Markdown",
+      parse_mode: "HTML",
       reply_markup: { inline_keyboard },
     });
   }
@@ -165,7 +167,8 @@ export async function handleSelectMagDirCallback(
   chatId: number | string | undefined,
   messageId: number | undefined,
   data: string,
-  detectedHost?: string
+  detectedHost?: string,
+  ctx?: ExecutionContext
 ): Promise<void> {
   const cid = data.replace("select_mag_dir:", "").trim() || "0";
   const config = await storage.getUserConfig();
@@ -188,145 +191,90 @@ export async function handleSelectMagDirCallback(
   await storage.saveUserConfig(updatedConfig);
   await tg.answerCallbackQuery(callbackId, "🎉 磁力直下目录设置成功！");
 
-  const pendingMagnets = chatId ? await storage.getPendingMagnets(chatId) : null;
-  if (pendingMagnets && pendingMagnets.length > 0 && chatId) {
+  const pending = chatId ? await storage.getPendingMagnetsDetailed(chatId) : null;
+  if (pending && pending.magnets.length > 0 && chatId) {
     await storage.deletePendingMagnets(chatId);
-    const pushRes = await client.addOfflineTasks(pendingMagnets, cid);
-    const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
 
-    if (pushRes.state) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      const cleanStats = await client.cleanJunkAndEmptyFolders(cid);
+    const pushResult = await executeMagnetOfflinePush({
+      client,
+      storage,
+      env,
+      config: updatedConfig,
+      cleanMagnets: pending.magnets,
+      magnetNames: pending.names,
+      targetCid: cid,
+      targetPath: currentPath,
+      detectedHost,
+      successTitlePrefix: "🎉 <b>磁力保存目录已设置，并已自动推送到 115 并完成清理！</b>",
+      existsTitlePrefix: "🎉 <b>磁力保存目录已设置，115 离线任务已同步并完成清理！</b>",
+    });
 
-      let cleanText = "";
-      let videoDetailText = "";
-      const inlineButtons: InlineKeyboardButton[][] = [];
-
-      if (pendingMagnets.length === 1) {
-        const taskHash = hashes[0];
-        const magnetDn = extractMagnetDn(pendingMagnets[0]);
-        const taskInfo = await client.findTaskVideoFile(taskHash, cid, magnetDn);
-
-        if (taskInfo.status === "completed" && taskInfo.video && taskInfo.video.pickcode) {
-          const cleanStats = await client.cleanJunkAndEmptyFolders(taskInfo.taskFolderCid || cid);
-          if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-            cleanText =
-              `\n🧹 *智能清洗统计*：\n` +
-              `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
-              (cleanStats.deletedEmptyDirsCount > 0
-                ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
-                : "") +
-              `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-          } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
-            cleanText =
-              `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-          }
-
-          const mainVideo = taskInfo.video;
-          const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-          const workerDomain = getPlayDomain(env, config, detectedHost);
-          const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
-
-          videoDetailText =
-            `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n` +
-            `⚡ *状态*：*云端秒传/下载完成*，已智能清洗就绪\n`;
-
-          inlineButtons.push([
-            {
-              text: "🍿 调起本地播放器 (自适应识别)",
-              url: playBase,
-            },
-          ]);
-          inlineButtons.push([
-            {
-              text: "🍎 IINA (Mac)",
-              url: `${playBase}&player=iina`,
-            },
-            {
-              text: "📱 nPlayer (iOS/安卓)",
-              url: `${playBase}&player=nplayer`,
-            },
-          ]);
-        } else if (taskInfo.status === "downloading") {
-          videoDetailText = `\n⏳ *任务状态*：*115 后台离线下载中* (${taskInfo.percentDone ?? 0}%)\n💡 提示：该资源非云端秒传，115 正在拉取数据，下载完成后即可直接播放。\n`;
-          inlineButtons.push([
-            {
-              text: "🔄 刷新下载进度 / 播放",
-              callback_data: `check_mag:${taskHash}`,
-            },
-          ]);
-        } else if (taskInfo.status === "failed") {
-          videoDetailText = `\n⚠️ *任务状态*：*离线下载失败* (${taskInfo.error_msg || "未知错误"})\n`;
-        } else {
-          videoDetailText = `\n⏳ *任务状态*：*已加入 115 离线队列*，等待云端处理落地。\n`;
-          inlineButtons.push([
-            {
-              text: "🔄 刷新下载进度 / 播放",
-              callback_data: `check_mag:${taskHash}`,
-            },
-          ]);
-        }
+    if (pushResult.ok) {
+      if (messageId) {
+        await tg.editMessageText(chatId, messageId, pushResult.text, {
+          parse_mode: "HTML",
+          reply_markup: pushResult.inline_keyboard
+            ? { inline_keyboard: pushResult.inline_keyboard }
+            : undefined,
+        });
       } else {
-        const cleanStats = await client.cleanJunkAndEmptyFolders(cid);
-        if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-          cleanText =
-            `\n🧹 *智能清洗统计*：已清理 ${cleanStats.deletedJunkCount} 个垃圾广告文件\n`;
-        }
+        await tg.sendMessage(chatId, pushResult.text, {
+          parse_mode: "HTML",
+          reply_markup: pushResult.inline_keyboard
+            ? { inline_keyboard: pushResult.inline_keyboard }
+            : undefined,
+        });
       }
 
-      inlineButtons.push([
-        {
-          text: "🗑️ 撤销/删除此任务",
-          callback_data: `del_task:${hashes.join(",")}`,
-        },
-        {
-          text: "⚙️ 修改磁力保存目录",
-          callback_data: `browse_mag_dir:${cid === "0" ? "0" : cid}`,
-        },
-      ]);
-
-      const playTip =
-        inlineButtons.length > 2
-          ? `\n\n🍿 *点击下方按钮可直接在 IINA / nPlayer 中串流播放！*`
-          : `\n\n💡 若任务处于后台下载中，下载完成后即可在对应目录观看。`;
-
-      if (messageId) {
-        await tg.editMessageText(
-          chatId,
-          messageId,
-          `🎉 *磁力保存目录已设置，并已自动推送到 115 并完成清理！*\n\n` +
-            `📁 *保存路径*：\`${currentPath}\`\n` +
-            `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n` +
-            `${videoDetailText}` +
-            `${cleanText}\n` +
-            `🔗 *任务列表*：\n` +
-            pendingMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
-            (pendingMagnets.length > 3 ? `\n• ...等共 ${pendingMagnets.length} 个任务` : "") +
-            `${playTip}`,
-          {
-            parse_mode: "Markdown",
-            reply_markup: { inline_keyboard: inlineButtons },
-          }
+      if (
+        ctx &&
+        messageId &&
+        pending.magnets.length === 1 &&
+        pushResult.hashes[0] &&
+        pushResult.singleTaskInfo?.status === "downloading"
+      ) {
+        ctx.waitUntil(
+          pollMagnetTaskUntilComplete(
+            tg,
+            client,
+            chatId,
+            messageId,
+            pushResult.hashes[0],
+            cid,
+            currentPath,
+            pending.names[0],
+            env,
+            detectedHost,
+            updatedConfig,
+            storage
+          )
         );
       }
     } else if (messageId) {
       await tg.editMessageText(
         chatId,
         messageId,
-        `🎉 *磁力保存目录已设置*：\`${currentPath}\`\n\n` +
-          `⚠️ 自动推送暂存任务失败：${pushRes.error_msg || "未知错误"}，请重新发送磁链。`,
-        { parse_mode: "Markdown" }
+        `🎉 <b>磁力保存目录已设置</b>：<code>${escapeHtml(currentPath)}</code>\n\n` +
+          `${pushResult.text}\n请重新发送磁链重试。`,
+        { parse_mode: "HTML" }
+      );
+    } else {
+      await tg.sendMessage(
+        chatId,
+        `🎉 <b>磁力保存目录已设置</b>：<code>${escapeHtml(currentPath)}</code>\n\n` +
+          `${pushResult.text}\n请重新发送磁链重试。`,
+        { parse_mode: "HTML" }
       );
     }
   } else if (chatId && messageId) {
     await tg.editMessageText(
       chatId,
       messageId,
-      `🎉 *磁力直下默认保存目录设置成功！*\n\n` +
-        `📁 *保存路径*：\`${currentPath}\`\n` +
-        `🔢 *目录 CID*：\`${cid}\`\n\n` +
+      `🎉 <b>磁力直下默认保存目录设置成功！</b>\n\n` +
+        `📁 <b>保存路径</b>：<code>${escapeHtml(currentPath)}</code>\n` +
+        `🔢 <b>目录 CID</b>：<code>${escapeHtml(cid)}</code>\n\n` +
         `以后所有直接发送的磁力链接将自动下载到该目录。`,
-      { parse_mode: "Markdown" }
+      { parse_mode: "HTML" }
     );
   }
 }
@@ -338,7 +286,8 @@ export async function handleSetMagQuickCallback(
   callbackId: string,
   chatId: number | string | undefined,
   messageId: number | undefined,
-  detectedHost?: string
+  detectedHost?: string,
+  ctx?: ExecutionContext
 ): Promise<void> {
   const config = await storage.getUserConfig();
   if (!config || !config.cookie) {
@@ -349,7 +298,31 @@ export async function handleSetMagQuickCallback(
   const client = new U115Client(config.cookie);
   const baseCid = config.anime_root_cid || "0";
   const basePath = config.anime_root_path || "";
-  const { cid: targetCid } = await client.ensureDirectDownloadDir(baseCid, "磁力下载");
+
+  let targetCid: string;
+  try {
+    const dirRes = await client.ensureDirectDownloadDir(baseCid, "磁力下载");
+    targetCid = dirRes.cid;
+  } catch (err: any) {
+    const errMsg = err?.message || String(err);
+    await tg.answerCallbackQuery(callbackId, "❌ 创建磁力下载目录失败", true);
+    if (chatId && messageId) {
+      await tg.editMessageText(
+        chatId,
+        messageId,
+        `❌ <b>创建「磁力下载」目录失败</b>：${escapeHtml(errMsg)}`,
+        { parse_mode: "HTML" }
+      );
+    } else if (chatId) {
+      await tg.sendMessage(
+        chatId,
+        `❌ <b>创建「磁力下载」目录失败</b>：${escapeHtml(errMsg)}`,
+        { parse_mode: "HTML" }
+      );
+    }
+    return;
+  }
+
   const targetPath = basePath === "/" || !basePath ? "/磁力下载" : `${basePath}/磁力下载`;
 
   const updatedConfig: UserConfig = {
@@ -362,124 +335,83 @@ export async function handleSetMagQuickCallback(
   await storage.saveUserConfig(updatedConfig);
   await tg.answerCallbackQuery(callbackId, "🎉 已创建「磁力下载」专属目录！");
 
-  const pendingMagnets = chatId ? await storage.getPendingMagnets(chatId) : null;
-  if (pendingMagnets && pendingMagnets.length > 0 && chatId) {
+  const pending = chatId ? await storage.getPendingMagnetsDetailed(chatId) : null;
+  if (pending && pending.magnets.length > 0 && chatId) {
     await storage.deletePendingMagnets(chatId);
-    const pushRes = await client.addOfflineTasks(pendingMagnets, targetCid);
-    const hashes = pendingMagnets.map((m) => m.replace(/magnet:\?xt=urn:btih:/i, "").slice(0, 40));
 
-    if (pushRes.state) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+    const pushResult = await executeMagnetOfflinePush({
+      client,
+      storage,
+      env,
+      config: updatedConfig,
+      cleanMagnets: pending.magnets,
+      magnetNames: pending.names,
+      targetCid,
+      targetPath,
+      detectedHost,
+      successTitlePrefix: "🎉 <b>专属目录已创建，并已自动推送到 115 并完成清理！</b>",
+      existsTitlePrefix: "🎉 <b>专属目录已创建，115 离线任务已同步并完成清理！</b>",
+    });
 
-      let cleanText = "";
-      let videoDetailText = "";
-      const inlineButtons: InlineKeyboardButton[][] = [];
-
-      if (pendingMagnets.length === 1) {
-        const taskHash = hashes[0];
-        const magnetDn = extractMagnetDn(pendingMagnets[0]);
-        const taskInfo = await client.findTaskVideoFile(taskHash, targetCid, magnetDn);
-
-        if (taskInfo.status === "completed" && taskInfo.video && taskInfo.video.pickcode) {
-          const cleanStats = await client.cleanJunkAndEmptyFolders(taskInfo.taskFolderCid || targetCid);
-          if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-            cleanText =
-              `\n🧹 *智能清洗统计*：\n` +
-              `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
-              (cleanStats.deletedEmptyDirsCount > 0
-                ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
-                : "") +
-              `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-          } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
-            cleanText =
-              `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-          }
-
-          const mainVideo = taskInfo.video;
-          const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-          const workerDomain = getPlayDomain(env, config, detectedHost);
-          const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
-
-          videoDetailText =
-            `\n🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n` +
-            `⚡ *状态*：*云端秒传/下载完成*，已智能清洗就绪\n`;
-
-          inlineButtons.push([
-            {
-              text: "🍿 调起本地播放器 (自适应识别)",
-              url: playBase,
-            },
-          ]);
-          inlineButtons.push([
-            {
-              text: "🍎 IINA (Mac)",
-              url: `${playBase}&player=iina`,
-            },
-            {
-              text: "📱 nPlayer (iOS/安卓)",
-              url: `${playBase}&player=nplayer`,
-            },
-          ]);
-        } else if (taskInfo.status === "downloading") {
-          videoDetailText = `\n⏳ *任务状态*：*115 后台离线下载中* (${taskInfo.percentDone ?? 0}%)\n💡 提示：该资源非云端秒传，115 正在拉取数据，下载完成后即可直接播放。\n`;
-          inlineButtons.push([
-            {
-              text: "🔄 刷新下载进度 / 播放",
-              callback_data: `check_mag:${taskHash}`,
-            },
-          ]);
-        } else if (taskInfo.status === "failed") {
-          videoDetailText = `\n⚠️ *任务状态*：*离线下载失败* (${taskInfo.error_msg || "未知错误"})\n`;
-        } else {
-          videoDetailText = `\n⏳ *任务状态*：*已加入 115 离线队列*，等待云端处理落地。\n`;
-          inlineButtons.push([
-            {
-              text: "🔄 刷新下载进度 / 播放",
-              callback_data: `check_mag:${taskHash}`,
-            },
-          ]);
-        }
+    if (pushResult.ok) {
+      if (messageId) {
+        await tg.editMessageText(chatId, messageId, pushResult.text, {
+          parse_mode: "HTML",
+          reply_markup: pushResult.inline_keyboard
+            ? { inline_keyboard: pushResult.inline_keyboard }
+            : undefined,
+        });
       } else {
-        const cleanStats = await client.cleanJunkAndEmptyFolders(targetCid);
-        if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-          cleanText =
-            `\n🧹 *智能清洗统计*：已清理 ${cleanStats.deletedJunkCount} 个垃圾广告文件\n`;
-        }
+        await tg.sendMessage(chatId, pushResult.text, {
+          parse_mode: "HTML",
+          reply_markup: pushResult.inline_keyboard
+            ? { inline_keyboard: pushResult.inline_keyboard }
+            : undefined,
+        });
       }
 
-      inlineButtons.push([
-        {
-          text: "🗑️ 撤销/删除此任务",
-          callback_data: `del_task:${hashes.join(",")}`,
-        },
-        {
-          text: "⚙️ 修改磁力保存目录",
-          callback_data: `browse_mag_dir:${targetCid}`,
-        },
-      ]);
-
-      const playTip =
-        inlineButtons.length > 2
-          ? `\n\n🍿 *点击下方按钮可直接在 IINA / nPlayer 中串流播放！*`
-          : `\n\n💡 若任务处于后台下载中，下载完成后即可在对应目录观看。`;
-
-      await tg.editMessageText(
-        chatId,
-        messageId!,
-        `🎉 *专属目录已创建，并已自动推送到 115 并完成清理！*\n\n` +
-          `📁 *保存路径*：\`${targetPath}\`\n` +
-          `🔢 *任务数量*：${pendingMagnets.length} 个离线任务\n` +
-          `${videoDetailText}` +
-          `${cleanText}\n` +
-          `🔗 *任务列表*：\n` +
-          pendingMagnets.slice(0, 3).map((m) => `• \`${m.slice(0, 55)}...\``).join("\n") +
-          (pendingMagnets.length > 3 ? `\n• ...等共 ${pendingMagnets.length} 个任务` : "") +
-          `${playTip}`,
-        {
-          parse_mode: "Markdown",
-          reply_markup: { inline_keyboard: inlineButtons },
-        }
-      );
+      if (
+        ctx &&
+        messageId &&
+        pending.magnets.length === 1 &&
+        pushResult.hashes[0] &&
+        pushResult.singleTaskInfo?.status === "downloading"
+      ) {
+        ctx.waitUntil(
+          pollMagnetTaskUntilComplete(
+            tg,
+            client,
+            chatId,
+            messageId,
+            pushResult.hashes[0],
+            targetCid,
+            targetPath,
+            pending.names[0],
+            env,
+            detectedHost,
+            updatedConfig,
+            storage
+          )
+        );
+      }
+    } else {
+      const failText =
+        `🎉 <b>「磁力下载」目录已创建</b>：<code>${escapeHtml(targetPath)}</code>\n\n` +
+        `${pushResult.text}\n请重新发送磁链重试。`;
+      if (messageId) {
+        await tg.editMessageText(chatId, messageId, failText, { parse_mode: "HTML" });
+      } else {
+        await tg.sendMessage(chatId, failText, { parse_mode: "HTML" });
+      }
     }
+  } else if (chatId && messageId) {
+    await tg.editMessageText(
+      chatId,
+      messageId,
+      `🎉 <b>「磁力下载」专属目录已创建并绑定！</b>\n\n` +
+        `📁 <b>保存路径</b>：<code>${escapeHtml(targetPath)}</code>\n` +
+        `🔢 <b>目录 CID</b>：<code>${escapeHtml(targetCid)}</code>`,
+      { parse_mode: "HTML" }
+    );
   }
 }

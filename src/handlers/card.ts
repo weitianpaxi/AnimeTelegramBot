@@ -1,7 +1,8 @@
 import { InlineKeyboardButton, SearchSessionData } from "../types";
+import { escapeHtml } from "../services/telegram";
 
 /**
- * Renders the multi-version cluster selection card and action buttons.
+ * Renders the multi-version cluster selection card and action buttons in Telegram HTML format.
  */
 export function renderClusterSelectionCard(session: SearchSessionData): {
   text: string;
@@ -29,15 +30,15 @@ export function renderClusterSelectionCard(session: SearchSessionData): {
 
   // Meta attributes tag
   const metaTags: string[] = [];
-  if (year) metaTags.push(year);
+  if (year) metaTags.push(escapeHtml(year));
   if (totalEps) metaTags.push(`全 ${totalEps} 集`);
   if (score) metaTags.push(`⭐️ ${score}`);
   const metaStr = metaTags.length > 0 ? ` (${metaTags.join(" • ")})` : "";
 
-  let text = `🔍 为您找到《*${officialTitle}*》${seasonStr}${metaStr} 以下 *${clusters.length}* 个发布版本：\n`;
+  let text = `🔍 为您找到《<b>${escapeHtml(officialTitle)}</b>》${escapeHtml(seasonStr)}${metaStr} 以下 <b>${clusters.length}</b> 个发布版本：\n`;
 
   if (originalTitle && originalTitle.toLowerCase() !== officialTitle.toLowerCase()) {
-    text += `🇯🇵 日文原名：\`${originalTitle}\`\n`;
+    text += `🇯🇵 日文原名：<code>${escapeHtml(originalTitle)}</code>\n`;
   }
   text += "\n";
 
@@ -46,9 +47,9 @@ export function renderClusterSelectionCard(session: SearchSessionData): {
   clusters.slice(0, 6).forEach((c, idx) => {
     const formatTag = c.isBatch ? "📦 [合集打包]" : "单集列表";
     text +=
-      `${idx + 1}. 🏷️ 【*${c.groupName}*】\n` +
-      `   • 画质：\`${c.quality}\` • 语言：\`${c.lang}\`\n` +
-      `   • 格式：${formatTag} (${c.episodeCount} 集, 约 ${c.totalSizeFormatted})\n\n`;
+      `${idx + 1}. 🏷️ 【<b>${escapeHtml(c.groupName)}</b>】\n` +
+      `   • 画质：<code>${escapeHtml(c.quality)}</code> • 语言：<code>${escapeHtml(c.lang)}</code>\n` +
+      `   • 格式：${formatTag} (${c.episodeCount} 集, 约 ${escapeHtml(c.totalSizeFormatted)})\n\n`;
 
     const shortGroupName = c.groupName.length > 8 ? c.groupName.slice(0, 7) + ".." : c.groupName;
 
@@ -79,7 +80,7 @@ export function renderClusterSelectionCard(session: SearchSessionData): {
 }
 
 /**
- * Renders episode selection menu for a specific cluster.
+ * Renders episode selection menu for a specific cluster in Telegram HTML format.
  */
 export function renderEpisodePicker(
   session: SearchSessionData,
@@ -95,10 +96,10 @@ export function renderEpisodePicker(
     };
   }
 
-  let text =
-    `🔢 *自定义选集下载* — 《*${session.officialTitle}*》\n\n` +
-    `🏷️ *字幕组*：${cluster.groupName}\n` +
-    `📺 *画质语言*：${cluster.quality} • ${cluster.lang}\n\n` +
+  const text =
+    `🔢 <b>自定义选集下载</b> — 《<b>${escapeHtml(session.officialTitle)}</b>》\n\n` +
+    `🏷️ <b>字幕组</b>：${escapeHtml(cluster.groupName)}\n` +
+    `📺 <b>画质语言</b>：${escapeHtml(cluster.quality)} • ${escapeHtml(cluster.lang)}\n\n` +
     `请在下方点击要单独下载的集数：`;
 
   const keyboard: InlineKeyboardButton[][] = [];

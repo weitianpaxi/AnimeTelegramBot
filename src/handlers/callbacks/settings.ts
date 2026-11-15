@@ -1,44 +1,66 @@
 import { InlineKeyboardButton, SourceType, UserConfig } from "../../types";
 import { StorageService } from "../../services/storage";
-import { TelegramService } from "../../services/telegram";
+import { escapeHtml, TelegramService } from "../../services/telegram";
+
+const SOURCE_LABELS: Record<SourceType, string> = {
+  auto: "🤖 智能多源聚合 (Mikan + DMHY)",
+  mikan: "🍊 仅蜜柑计划 (Mikan Project)",
+  dmhy: "🌸 仅动漫花园 (DMHY)",
+};
 
 export function renderSourceSelector(currentSource: SourceType = "auto"): {
   text: string;
   inline_keyboard: InlineKeyboardButton[][];
 } {
-  const sourceNameMap: Record<SourceType, string> = {
-    auto: "🤖 智能多源聚合 (优先蜜柑，无果回退动漫花园)",
-    mikan: "🍊 仅蜜柑计划 (Mikan Project)",
-    dmhy: "🌸 仅动漫花园 (DMHY)",
-  };
+  const safeSource: SourceType =
+    currentSource === "mikan" || currentSource === "dmhy" ? currentSource : "auto";
 
   const text =
-    `⚙️ *配置动漫检索数据源*\n\n` +
-    `📍 *当前策略*：${sourceNameMap[currentSource]}\n\n` +
+    `⚙️ <b>配置动漫检索数据源</b>\n\n` +
+    `📍 <b>当前策略</b>：${escapeHtml(SOURCE_LABELS[safeSource])}\n\n` +
     `请在下方选择您偏好的检索数据源：`;
 
   const keyboard: InlineKeyboardButton[][] = [
     [
       {
-        text: currentSource === "auto" ? "✅ 🤖 智能多源聚合 (推荐)" : "🤖 智能多源聚合 (推荐)",
+        text: safeSource === "auto" ? "✅ 🤖 智能多源聚合 (推荐)" : "🤖 智能多源聚合 (推荐)",
         callback_data: "set_source:auto",
       },
     ],
     [
       {
-        text: currentSource === "mikan" ? "✅ 🍊 仅蜜柑计划 (Mikan)" : "🍊 仅蜜柑计划 (Mikan)",
+        text: safeSource === "mikan" ? "✅ 🍊 仅蜜柑计划 (Mikan)" : "🍊 仅蜜柑计划 (Mikan)",
         callback_data: "set_source:mikan",
       },
     ],
     [
       {
-        text: currentSource === "dmhy" ? "✅ 🌸 仅动漫花园 (DMHY)" : "🌸 仅动漫花园 (DMHY)",
+        text: safeSource === "dmhy" ? "✅ 🌸 仅动漫花园 (DMHY)" : "🌸 仅动漫花园 (DMHY)",
         callback_data: "set_source:dmhy",
       },
     ],
   ];
 
   return { text, inline_keyboard: keyboard };
+}
+
+export async function handleSourceMenuCallback(
+  tg: TelegramService,
+  storage: StorageService,
+  callbackId: string,
+  chatId: number | string | undefined
+): Promise<void> {
+  const config = await storage.getUserConfig();
+  const current = (config?.preferred_source as SourceType) || "auto";
+  const { text, inline_keyboard } = renderSourceSelector(current);
+
+  await tg.answerCallbackQuery(callbackId);
+  if (chatId) {
+    await tg.sendMessage(chatId, text, {
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard },
+    });
+  }
 }
 
 export async function handleSetSourceCallback(
@@ -49,7 +71,13 @@ export async function handleSetSourceCallback(
   messageId: number | undefined,
   data: string
 ): Promise<void> {
-  const newSource = data.replace("set_source:", "").trim() as SourceType;
+  const rawSource = data.replace("set_source:", "").trim();
+  if (rawSource !== "auto" && rawSource !== "mikan" && rawSource !== "dmhy") {
+    await tg.answerCallbackQuery(callbackId, "❌ 无效的数据源选项", true);
+    return;
+  }
+  const newSource = rawSource as SourceType;
+
   const config = (await storage.getUserConfig()) || {
     cookie: "",
     updated_at: new Date().toISOString(),
@@ -64,20 +92,14 @@ export async function handleSetSourceCallback(
   await storage.saveUserConfig(updatedConfig);
   await tg.answerCallbackQuery(callbackId, "🎉 数据源偏好已更新！");
 
-  const sourceNameMap: Record<SourceType, string> = {
-    auto: "🤖 智能多源聚合 (优先蜜柑，无果回退动漫花园)",
-    mikan: "🍊 仅蜜柑计划 (Mikan Project)",
-    dmhy: "🌸 仅动漫花园 (DMHY)",
-  };
-
   if (chatId && messageId) {
     await tg.editMessageText(
       chatId,
       messageId,
-      `🎉 *数据源配置已更新！*\n\n` +
-        `📍 *当前策略*：${sourceNameMap[newSource]}\n\n` +
+      `🎉 <b>数据源配置已更新！</b>\n\n` +
+        `📍 <b>当前策略</b>：${escapeHtml(SOURCE_LABELS[newSource])}\n\n` +
         `后续所有搜索将按照此策略自动获取动漫资源。`,
-      { parse_mode: "Markdown" }
+      { parse_mode: "HTML" }
     );
   }
 }

@@ -2,6 +2,7 @@ import { Env, TelegramCallbackQuery } from "../types";
 import { StorageService } from "../services/storage";
 import { SubscriptionService } from "../services/subscription";
 import { TelegramService } from "../services/telegram";
+import { isAuthorizedAdminUser } from "./magnetShared";
 
 // Sub-modules
 import { handleCheckLoginCallback } from "./callbacks/login";
@@ -15,6 +16,7 @@ import {
 } from "./callbacks/browser";
 import {
   renderSubscriptionList,
+  handleListSubsCallback,
   handleSubQuickCallback,
   handleToggleSubCallback,
   handleUnsubBtnCallback,
@@ -22,6 +24,7 @@ import {
 } from "./callbacks/subscription";
 import {
   renderSourceSelector,
+  handleSourceMenuCallback,
   handleSetSourceCallback,
 } from "./callbacks/settings";
 import {
@@ -52,10 +55,12 @@ export {
   handleBrowseMagDirCallback,
   handleSelectMagDirCallback,
   handleSetMagQuickCallback,
+  handleListSubsCallback,
   handleSubQuickCallback,
   handleToggleSubCallback,
   handleUnsubBtnCallback,
   handleCheckSubsNowCallback,
+  handleSourceMenuCallback,
   handleSetSourceCallback,
   handleSelClsCallback,
   handleEpMenuCallback,
@@ -85,19 +90,16 @@ export async function handleCallback(
   const chatId = callbackQuery.message?.chat.id;
   const messageId = callbackQuery.message?.message_id;
   const data = callbackQuery.data || "";
+  const userId = callbackQuery.from ? String(callbackQuery.from.id) : "";
 
-  // ACL Check on callback
-  if (
-    env.TG_ADMIN_ID &&
-    env.TG_ADMIN_ID !== "YOUR_TELEGRAM_USER_ID" &&
-    String(callbackQuery.from.id) !== String(env.TG_ADMIN_ID)
-  ) {
+  // Fail-closed ACL check on callback
+  if (!isAuthorizedAdminUser(env, userId)) {
     await tg.answerCallbackQuery(callbackId, "⛔ 私有机器人，无权操作。", true);
     return;
   }
 
   // 1. 115 QR Login Check
-  if (data.startsWith("check_login:")) {
+  if (data.startsWith("check_login:") || data.startsWith("chk_l:")) {
     await handleCheckLoginCallback(tg, storage, callbackId, chatId, data);
     return;
   }
@@ -114,27 +116,37 @@ export async function handleCallback(
     return;
   }
 
-  // 4. Source Preference Selection
+  // 4. Source Menu & Preference Selection
+  if (data === "menu_source") {
+    await handleSourceMenuCallback(tg, storage, callbackId, chatId);
+    return;
+  }
+
   if (data.startsWith("set_source:")) {
     await handleSetSourceCallback(tg, storage, callbackId, chatId, messageId, data);
     return;
   }
 
-  // 5. Quick Subscription from /dl card
-  if (data.startsWith("sub_quick:")) {
+  // 5. Subscription List & Quick Subscription
+  if (data === "list_subs") {
+    await handleListSubsCallback(tg, subService, callbackId, chatId, storage);
+    return;
+  }
+
+  if (data.startsWith("sub_q:") || data.startsWith("sub_quick:")) {
     await handleSubQuickCallback(tg, storage, subService, callbackId, chatId, data);
     return;
   }
 
   // 6. Toggle Subscription Status
-  if (data.startsWith("toggle_sub:")) {
-    await handleToggleSubCallback(tg, subService, callbackId, chatId, messageId, data);
+  if (data.startsWith("toggle_sub:") || data.startsWith("tgl_s:")) {
+    await handleToggleSubCallback(tg, subService, callbackId, chatId, messageId, data, storage);
     return;
   }
 
   // 7. Unsubscribe button
-  if (data.startsWith("unsub_btn:")) {
-    await handleUnsubBtnCallback(tg, subService, callbackId, chatId, messageId, data);
+  if (data.startsWith("unsub_btn:") || data.startsWith("uns_s:")) {
+    await handleUnsubBtnCallback(tg, subService, callbackId, chatId, messageId, data, storage);
     return;
   }
 
@@ -145,19 +157,19 @@ export async function handleCallback(
   }
 
   // 9. Ask Delete Confirmation
-  if (data.startsWith("ask_delete:")) {
-    await handleAskDeleteCallback(tg, callbackId, chatId, messageId, data);
+  if (data.startsWith("ask_del:") || data.startsWith("ask_delete:")) {
+    await handleAskDeleteCallback(tg, storage, callbackId, chatId, messageId, data);
     return;
   }
 
   // 10. Confirm Delete
-  if (data.startsWith("confirm_delete:")) {
+  if (data.startsWith("cfm_del:") || data.startsWith("confirm_delete:")) {
     await handleConfirmDeleteCallback(tg, storage, subService, callbackId, chatId, messageId, data);
     return;
   }
 
   // 11. Cancel Delete
-  if (data.startsWith("cancel_delete")) {
+  if (data === "cxl_del" || data.startsWith("cancel_delete")) {
     await handleCancelDeleteCallback(tg, callbackId, chatId, messageId);
     return;
   }
@@ -200,26 +212,56 @@ export async function handleCallback(
 
   // 18. Magnet Folder Selection
   if (data.startsWith("select_mag_dir:")) {
-    await handleSelectMagDirCallback(tg, storage, env, callbackId, chatId, messageId, data, detectedHost);
+    await handleSelectMagDirCallback(
+      tg,
+      storage,
+      env,
+      callbackId,
+      chatId,
+      messageId,
+      data,
+      detectedHost,
+      ctx
+    );
     return;
   }
 
   // 19. Quick Create Magnet Directory
   if (data === "set_mag_quick") {
-    await handleSetMagQuickCallback(tg, storage, env, callbackId, chatId, messageId, detectedHost);
+    await handleSetMagQuickCallback(
+      tg,
+      storage,
+      env,
+      callbackId,
+      chatId,
+      messageId,
+      detectedHost,
+      ctx
+    );
     return;
   }
 
   // 20. Delete Offline Task
-  if (data.startsWith("del_task:")) {
+  if (data.startsWith("del_t:") || data.startsWith("del_task:")) {
     await handleDelTaskCallback(tg, storage, callbackId, chatId, messageId, data);
     return;
   }
 
   // 21. Refresh/Check Magnet Task
-  if (data.startsWith("check_mag:")) {
-    const taskHash = data.replace("check_mag:", "").trim();
-    await handleCheckMagnetTaskCallback(tg, storage, env, callbackId, chatId, messageId, taskHash, detectedHost);
+  if (data.startsWith("check_mag:") || data.startsWith("chk_m:")) {
+    const taskArg = data.startsWith("check_mag:") ? data.replace("check_mag:", "").trim() : data;
+    await handleCheckMagnetTaskCallback(
+      tg,
+      storage,
+      env,
+      callbackId,
+      chatId,
+      messageId,
+      taskArg,
+      detectedHost
+    );
     return;
   }
+
+  await tg.answerCallbackQuery(callbackId, "⚠️ 未知或已过期的操作按钮");
 }

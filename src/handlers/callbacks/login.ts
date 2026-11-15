@@ -1,6 +1,6 @@
 import { UserConfig } from "../../types";
 import { StorageService } from "../../services/storage";
-import { TelegramService } from "../../services/telegram";
+import { escapeHtml, TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
 
 export async function handleCheckLoginCallback(
@@ -10,8 +10,16 @@ export async function handleCheckLoginCallback(
   chatId: number | string | undefined,
   data: string
 ): Promise<void> {
-  const uid = data.replace("check_login:", "").trim();
-  const session = await storage.getLoginSession(uid);
+  let uid = "";
+  if (data.startsWith("chk_l:")) {
+    const actionId = data.replace("chk_l:", "").trim();
+    const sessionData = await storage.getActionSession<{ uid: string }>(actionId);
+    uid = sessionData?.uid || "";
+  } else {
+    uid = data.replace("check_login:", "").trim();
+  }
+
+  const session = uid ? await storage.getLoginSession(uid) : null;
 
   if (!session) {
     await tg.answerCallbackQuery(
@@ -27,7 +35,9 @@ export async function handleCheckLoginCallback(
   if (status === 2) {
     const loginResult = await U115Client.loginWithQr(uid);
     if (loginResult && loginResult.cookie) {
+      const existingConfig = await storage.getUserConfig();
       const userConfig: UserConfig = {
+        ...(existingConfig || {}),
         cookie: loginResult.cookie,
         user_name: loginResult.user_name,
         updated_at: new Date().toISOString(),
@@ -40,10 +50,11 @@ export async function handleCheckLoginCallback(
       if (chatId) {
         await tg.sendMessage(
           chatId,
-          `🎉 *115 登录成功！*\n` +
-            `👤 账号：*${userConfig.user_name}*\n` +
-            `🔐 凭证已安全加密保存至 Cloudflare KV。\n\n` +
-            `现在您可以随时发送 \`/dl <作品名>\` 或直接发送作品名下载动漫了！`
+          `🎉 <b>115 登录成功！</b>\n` +
+            `👤 账号：<b>${escapeHtml(userConfig.user_name || "115用户")}</b>\n` +
+            `🔐 凭证已保存至 Cloudflare KV。\n\n` +
+            `现在您可以随时发送 <code>/dl &lt;作品名&gt;</code> 或直接发送作品名下载动漫了！`,
+          { parse_mode: "HTML" }
         );
       }
     } else {

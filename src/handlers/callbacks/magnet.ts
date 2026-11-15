@@ -1,10 +1,12 @@
-import { Env, InlineKeyboardButton } from "../../types";
+import { Env } from "../../types";
 import { StorageService } from "../../services/storage";
-import { TelegramService } from "../../services/telegram";
+import { escapeHtml, TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
-import { formatBytes } from "../../utils/parser";
-import { generateStreamToken } from "../../utils/security";
-import { getPlayDomain } from "../stream";
+import {
+  buildMagnetCompletedCard,
+  buildMagnetProgressCard,
+  DeleteTaskActionPayload,
+} from "../magnetShared";
 
 export async function handleDelTaskCallback(
   tg: TelegramService,
@@ -14,24 +16,42 @@ export async function handleDelTaskCallback(
   messageId: number | undefined,
   data: string
 ): Promise<void> {
-  const hashes = data.replace("del_task:", "").split(",").filter(Boolean);
-  const config = await storage.getUserConfig();
+  let hashes: string[] = [];
 
+  if (data.startsWith("del_t:")) {
+    const actionId = data.replace("del_t:", "").trim();
+    const session = await storage.getActionSession<DeleteTaskActionPayload>(actionId);
+    if (!session || !Array.isArray(session.hashes) || session.hashes.length === 0) {
+      await tg.answerCallbackQuery(callbackId, "❌ 该任务操作会话已过期，请发送 /checkmag 查看任务", true);
+      return;
+    }
+    hashes = session.hashes.filter(Boolean);
+  } else {
+    hashes = data.replace("del_task:", "").split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  const config = await storage.getUserConfig();
   if (!config || !config.cookie) {
     await tg.answerCallbackQuery(callbackId, "❌ 请先发送 /login 登录 115", true);
     return;
   }
 
   const client = new U115Client(config.cookie);
-  await client.deleteOfflineTasks(hashes, true);
+  const ok = await client.deleteOfflineTasks(hashes, true);
+
+  if (!ok) {
+    await tg.answerCallbackQuery(callbackId, "❌ 删除离线任务失败，请稍后重试", true);
+    return;
+  }
+
   await tg.answerCallbackQuery(callbackId, "🗑️ 已撤销并删除该离线任务！");
 
   if (chatId && messageId) {
     await tg.editMessageText(
       chatId,
       messageId,
-      `🗑️ *离线任务已成功撤销并删除！*\n\n关联的 ${hashes.length} 个离线任务与文件已从 115 中清理。`,
-      { parse_mode: "Markdown" }
+      `🗑️ <b>离线任务已成功撤销并删除！</b>\n\n关联的 ${hashes.length} 个离线任务与文件已从 115 中清理。`,
+      { parse_mode: "HTML" }
     );
   }
 }
@@ -43,11 +63,18 @@ export async function handleCheckMagnetTaskCallback(
   callbackId: string,
   chatId?: number | string,
   messageId?: number,
-  taskHash?: string,
+  taskHashOrData?: string,
   detectedHost?: string
 ): Promise<void> {
+  let taskHash = (taskHashOrData || "").trim();
+  if (taskHash.startsWith("chk_m:")) {
+    const actionId = taskHash.replace("chk_m:", "").trim();
+    const session = await storage.getActionSession<{ hash: string }>(actionId);
+    taskHash = session?.hash || "";
+  }
+
   if (!chatId || !messageId || !taskHash) {
-    await tg.answerCallbackQuery(callbackId, "参数错误", true);
+    await tg.answerCallbackQuery(callbackId, "❌ 任务参数无效或已过期", true);
     return;
   }
 
@@ -65,102 +92,55 @@ export async function handleCheckMagnetTaskCallback(
 
   if (taskInfo.status === "completed" && taskInfo.video && taskInfo.video.pickcode) {
     const cleanStats = await client.cleanJunkAndEmptyFolders(taskInfo.taskFolderCid || targetCid);
-    let cleanText = "";
-    if (cleanStats.deletedJunkCount > 0 || cleanStats.deletedEmptyDirsCount > 0) {
-      cleanText =
-        `\n🧹 *智能清洗统计*：\n` +
-        `• 🗑️ 已移除广告杂鱼：*${cleanStats.deletedJunkCount}* 个文件\n` +
-        (cleanStats.deletedEmptyDirsCount > 0
-          ? `• 📂 已清理空文件夹：*${cleanStats.deletedEmptyDirsCount}* 个\n`
-          : "") +
-        `• 🎬 纯净保留媒体：*${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-    } else if (cleanStats.preservedVideosCount > 0 || cleanStats.preservedSubsCount > 0) {
-      cleanText =
-        `\n🧹 *智能清洗统计*：未发现杂鱼广告，纯净保留 *${cleanStats.preservedVideosCount}* 个视频，*${cleanStats.preservedSubsCount}* 个字幕\n`;
-    }
+    const card = await buildMagnetCompletedCard({
+      heading: "🎉 <b>115 磁力离线下载已完成并已完成杂鱼清理！</b>",
+      targetPath,
+      targetCid,
+      video: taskInfo.video,
+      cleanStats,
+      env,
+      config,
+      detectedHost,
+      storage,
+      hashes: [taskHash],
+    });
 
-    const mainVideo = taskInfo.video;
-    const token = await generateStreamToken(mainVideo.pickcode, env.TG_BOT_TOKEN);
-    const workerDomain = getPlayDomain(env, config, detectedHost);
-    const playBase = `https://${workerDomain}/play?p=${encodeURIComponent(mainVideo.pickcode)}&sign=${encodeURIComponent(token)}&n=${encodeURIComponent(mainVideo.name)}`;
-
-    const inlineButtons: InlineKeyboardButton[][] = [
-      [
-        {
-          text: "🍿 调起本地播放器 (自适应识别)",
-          url: playBase,
-        },
-      ],
-      [
-        {
-          text: "🍎 IINA (Mac)",
-          url: `${playBase}&player=iina`,
-        },
-        {
-          text: "📱 nPlayer (iOS/安卓)",
-          url: `${playBase}&player=nplayer`,
-        },
-      ],
-      [
-        {
-          text: "🗑️ 撤销/删除此任务",
-          callback_data: `del_task:${taskHash}`,
-        },
-        {
-          text: "⚙️ 修改磁力保存目录",
-          callback_data: `browse_mag_dir:${targetCid}`,
-        },
-      ],
-    ];
-
-    const updatedText =
-      `🎉 *115 磁力离线下载已完成并已完成杂鱼清理！*\n\n` +
-      `📁 *保存目录*：\`${targetPath}\`\n` +
-      `🎬 *主视频*：\`${mainVideo.name}\` (${formatBytes(mainVideo.size) || "未知大小"})\n` +
-      `⚡ *状态*：*云端已就绪*，已智能清洗完毕\n` +
-      `${cleanText}\n` +
-      `🍿 *点击下方按钮可直接调起本地高清播放器！*`;
-
-    await tg.editMessageText(chatId, messageId, updatedText, {
-      parse_mode: "Markdown",
-      reply_markup: { inline_keyboard: inlineButtons },
+    await tg.editMessageText(chatId, messageId, card.text, {
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: card.inline_keyboard },
     });
     await tg.answerCallbackQuery(callbackId, "🎉 离线下载已完成！已为您生成播放直链！", true);
   } else if (taskInfo.status === "downloading") {
     const percent = taskInfo.percentDone ?? 0;
-    const inlineButtons: InlineKeyboardButton[][] = [
-      [
-        {
-          text: "🔄 刷新下载进度 / 播放",
-          callback_data: `check_mag:${taskHash}`,
-        },
-      ],
-      [
-        {
-          text: "🗑️ 撤销/删除此任务",
-          callback_data: `del_task:${taskHash}`,
-        },
-        {
-          text: "⚙️ 修改磁力保存目录",
-          callback_data: `browse_mag_dir:${targetCid}`,
-        },
-      ],
-    ];
+    const card = await buildMagnetProgressCard({
+      heading: "✅ <b>已成功提交 115 磁力离线下载！</b>",
+      targetPath,
+      targetCid,
+      taskHash,
+      status: "downloading",
+      percentDone: percent,
+      storage,
+    });
 
-    const updatedText =
-      `✅ *已成功提交 115 磁力离线下载！*\n\n` +
-      `📁 *保存目录*：\`${targetPath}\`\n\n` +
-      `⏳ *任务状态*：*115 后台离线下载中* (${percent}%)\n` +
-      `💡 提示：该资源非云端秒传，115 正在拉取数据，下载完成后即可直接播放。\n\n` +
-      `💡 可随时点击下方「🔄 刷新下载进度 / 播放」按钮检查最新进度。`;
-
-    await tg.editMessageText(chatId, messageId, updatedText, {
-      parse_mode: "Markdown",
-      reply_markup: { inline_keyboard: inlineButtons },
+    await tg.editMessageText(chatId, messageId, card.text, {
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: card.inline_keyboard },
     });
     await tg.answerCallbackQuery(callbackId, `⏳ 115 后台下载中 (${percent}%)`);
   } else if (taskInfo.status === "failed") {
-    await tg.answerCallbackQuery(callbackId, `❌ 离线下载失败: ${taskInfo.error_msg || "未知错误"}`, true);
+    await tg.answerCallbackQuery(
+      callbackId,
+      `❌ 离线下载失败: ${taskInfo.error_msg || "未知错误"}`,
+      true
+    );
+    await tg.editMessageText(
+      chatId,
+      messageId,
+      `❌ <b>115 离线下载失败</b>\n\n` +
+        `📁 <b>保存目录</b>：<code>${escapeHtml(targetPath)}</code>\n` +
+        `⚠️ <b>错误原因</b>：${escapeHtml(taskInfo.error_msg || "未知错误")}`,
+      { parse_mode: "HTML" }
+    );
   } else {
     await tg.answerCallbackQuery(callbackId, "⏳ 任务仍在队列中，请稍候刷新...", false);
   }
