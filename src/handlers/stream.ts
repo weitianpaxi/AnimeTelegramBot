@@ -1,13 +1,129 @@
 import { Env } from "../types";
 import { StorageService } from "../services/storage";
 import { U115Client } from "../services/u115";
-import { verifyStreamToken } from "../utils/security";
+import { generateTsToken, verifyStreamToken, verifyTsToken } from "../utils/security";
 import { DEFAULT_USER_AGENT } from "../config/constants";
+
+type WorkerEnv = Env & {
+  TG_WEBHOOK_SECRET?: string;
+  STREAM_SECRET?: string;
+};
+
+function getStreamSecret(env: WorkerEnv): string {
+  return env.STREAM_SECRET || env.TG_BOT_TOKEN;
+}
+
+function isUpstreamOk(res: Response): boolean {
+  return typeof res.ok === "boolean" ? res.ok : res.status >= 200 && res.status < 300;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escapeJsStringLiteral(value: string): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+}
+
+function isAllowedSegmentHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "115.com" ||
+    host.endsWith(".115.com") ||
+    host === "anxia.com" ||
+    host.endsWith(".anxia.com") ||
+    host === "115vod.com" ||
+    host.endsWith(".115vod.com")
+  );
+}
+
+async function toSignedTsProxyUrl(
+  rawUri: string,
+  baseUrl: URL,
+  origin: string,
+  streamSecret: string
+): Promise<string> {
+  const fullUrl = new URL(rawUri, baseUrl).href;
+  const tsToken = await generateTsToken(fullUrl, streamSecret);
+  return `${origin}/ts?u=${encodeURIComponent(fullUrl)}&sign=${encodeURIComponent(tsToken)}`;
+}
+
+async function rewriteM3u8Playlist(
+  text: string,
+  baseUrl: URL,
+  origin: string,
+  streamSecret: string
+): Promise<string> {
+  const lines = text.split(/\r?\n/);
+  const rewritten = await Promise.all(
+    lines.map(async (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        return line;
+      }
+
+      if (trimmed.startsWith("#EXT-X-KEY") || trimmed.startsWith("#EXT-X-MAP")) {
+        const uriMatch = trimmed.match(/URI="([^"]+)"/);
+        if (uriMatch && uriMatch[1]) {
+          const proxiedUri = await toSignedTsProxyUrl(uriMatch[1], baseUrl, origin, streamSecret);
+          return trimmed.replace(/URI="([^"]+)"/, `URI="${proxiedUri}"`);
+        }
+        return trimmed;
+      }
+
+      if (trimmed.startsWith("#")) {
+        return trimmed;
+      }
+
+      return toSignedTsProxyUrl(trimmed, baseUrl, origin, streamSecret);
+    })
+  );
+
+  return rewritten.join("\n");
+}
+
+async function buildM3u8ProxyResponse(
+  upstreamRes: Response,
+  playlistUrl: string,
+  origin: string,
+  streamSecret: string
+): Promise<Response> {
+  const text = await upstreamRes.text();
+  if (!text.includes("#EXTM3U")) {
+    console.error(`[M3U8 Upstream] Invalid playlist content: ${text.slice(0, 200)}`);
+    return new Response(`Invalid m3u8 playlist: ${text.slice(0, 200)}`, {
+      status: 502,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+
+  const baseUrl = new URL(playlistUrl);
+  const rewrittenPlaylist = await rewriteM3u8Playlist(text, baseUrl, origin, streamSecret);
+
+  const responseHeaders = new Headers();
+  responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+  responseHeaders.set("Access-Control-Allow-Origin", "*");
+  responseHeaders.set("Access-Control-Allow-Headers", "*");
+  responseHeaders.set("Cache-Control", "no-cache");
+
+  return new Response(rewrittenPlaylist, {
+    status: 200,
+    headers: responseHeaders,
+  });
+}
 
 /**
  * Handles streaming proxy requests with Range header forwarding for IINA and nPlayer.
  */
-export async function handleStreamRequest(request: Request, env: Env): Promise<Response> {
+export async function handleStreamRequest(request: Request, env: WorkerEnv): Promise<Response> {
   const url = new URL(request.url);
   const pickcode = url.searchParams.get("p") || url.searchParams.get("pickcode") || "";
   const token = url.searchParams.get("sign") || url.searchParams.get("token") || "";
@@ -16,8 +132,10 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     return new Response("Missing pickcode or signature token", { status: 400 });
   }
 
+  const streamSecret = getStreamSecret(env);
+
   // Verify HMAC signature
-  const isValid = await verifyStreamToken(pickcode, token, env.TG_BOT_TOKEN);
+  const isValid = await verifyStreamToken(pickcode, token, streamSecret);
   if (!isValid) {
     return new Response("Invalid or expired stream token (403 Forbidden). Please regenerate playback link via Telegram.", {
       status: 403,
@@ -69,64 +187,31 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     });
   }
 
-  // 2. Direct Mode for HLS M3U8: rewrite relative TS chunks to absolute 115 CDN URLs
-  if (isM3u8 && mode !== "proxy") {
-    const upstreamHeaders: Record<string, string> = {
-      "User-Agent": clientUa,
-      Origin: "https://115.com",
-      Referer: "https://115.com/",
-      Cookie: config.cookie,
-    };
-    const upstreamRes = await fetch(videoRes.file_url, {
-      headers: upstreamHeaders,
-    });
-
-    if (!upstreamRes.ok) {
-      console.error(`[M3U8 Upstream] Failed to fetch playlist (${upstreamRes.status}): ${videoRes.file_url}`);
-      return new Response(`Failed to fetch m3u8 playlist: ${upstreamRes.statusText}`, {
-        status: upstreamRes.status,
-      });
-    }
-
-    const text = await upstreamRes.text();
-    if (!text.includes("#EXTM3U")) {
-      console.error(`[M3U8 Upstream] Invalid playlist content: ${text.slice(0, 200)}`);
-      return new Response(`Invalid m3u8 playlist: ${text.slice(0, 200)}`, {
-        status: 502,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-      });
-    }
-
-    const baseUrl = new URL(videoRes.file_url);
-    const lines = text.split("\n");
-    const rewrittenLines = lines.map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) {
-        return line;
-      }
-      return new URL(trimmed, baseUrl).href;
-    });
-
-    const responseHeaders = new Headers();
-    responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
-    responseHeaders.set("Access-Control-Allow-Origin", "*");
-    responseHeaders.set("Access-Control-Allow-Headers", "*");
-    responseHeaders.set("Cache-Control", "no-cache");
-
-    return new Response(rewrittenLines.join("\n"), {
-      status: 200,
-      headers: responseHeaders,
-    });
-  }
-
-  // 3. Fallback: Full Reverse Proxy Mode (only when ?mode=proxy is explicitly set)
-  const rangeHeader = request.headers.get("Range");
   const upstreamHeaders: Record<string, string> = {
     "User-Agent": clientUa,
     Origin: "https://115.com",
     Referer: "https://115.com/",
     Cookie: config.cookie,
   };
+
+  // 2. Direct Mode for HLS M3U8: route TS chunks and key/map URIs through signed /ts proxy
+  if (isM3u8 && mode !== "proxy") {
+    const upstreamRes = await fetch(videoRes.file_url, {
+      headers: upstreamHeaders,
+    });
+
+    if (!isUpstreamOk(upstreamRes)) {
+      console.error(`[M3U8 Upstream] Failed to fetch playlist (${upstreamRes.status}): ${videoRes.file_url}`);
+      return new Response(`Failed to fetch m3u8 playlist: ${upstreamRes.statusText}`, {
+        status: upstreamRes.status,
+      });
+    }
+
+    return buildM3u8ProxyResponse(upstreamRes, videoRes.file_url, url.origin, streamSecret);
+  }
+
+  // 3. Fallback: Full Reverse Proxy Mode (only when ?mode=proxy is explicitly set)
+  const rangeHeader = request.headers.get("Range");
   if (rangeHeader) {
     upstreamHeaders["Range"] = rangeHeader;
   }
@@ -135,6 +220,18 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     headers: upstreamHeaders,
   });
 
+  if (!isUpstreamOk(upstreamRes)) {
+    const errHeaders = new Headers(upstreamRes.headers);
+    errHeaders.set("Access-Control-Allow-Origin", "*");
+    errHeaders.set("Access-Control-Allow-Headers", "*");
+    errHeaders.set("Cache-Control", "no-store");
+    return new Response(upstreamRes.body, {
+      status: upstreamRes.status,
+      statusText: upstreamRes.statusText,
+      headers: errHeaders,
+    });
+  }
+
   const contentType = upstreamRes.headers.get("Content-Type") || "";
   const isUpstreamM3u8 =
     isM3u8 ||
@@ -142,28 +239,7 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
     contentType.includes("application/x-mpegURL");
 
   if (isUpstreamM3u8) {
-    const text = await upstreamRes.text();
-    const baseUrl = new URL(videoRes.file_url);
-    const lines = text.split("\n");
-    const rewrittenLines = lines.map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) {
-        return line;
-      }
-      const fullUrl = new URL(trimmed, baseUrl).href;
-      return `https://${url.host}/ts?u=${encodeURIComponent(fullUrl)}&sign=${encodeURIComponent(token)}`;
-    });
-
-    const responseHeaders = new Headers();
-    responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
-    responseHeaders.set("Access-Control-Allow-Origin", "*");
-    responseHeaders.set("Access-Control-Allow-Headers", "*");
-    responseHeaders.set("Cache-Control", "no-cache");
-
-    return new Response(rewrittenLines.join("\n"), {
-      status: 200,
-      headers: responseHeaders,
-    });
+    return buildM3u8ProxyResponse(upstreamRes, videoRes.file_url, url.origin, streamSecret);
   }
 
   const responseHeaders = new Headers(upstreamRes.headers);
@@ -182,26 +258,42 @@ export async function handleStreamRequest(request: Request, env: Env): Promise<R
 }
 
 /**
- * Handles individual HLS .ts segment proxying with 115 referer and origin headers.
+ * Handles individual HLS .ts segment proxying with signed token validation and 115 referer/origin headers.
  */
-export async function handleTsSegmentRequest(request: Request, env: Env): Promise<Response> {
+export async function handleTsSegmentRequest(request: Request, env: WorkerEnv): Promise<Response> {
   const url = new URL(request.url);
   const targetUrl = url.searchParams.get("u");
   if (!targetUrl) {
     return new Response("Missing segment target URL", { status: 400 });
   }
 
-  try {
-    const parsedTarget = new URL(targetUrl);
-    // Security check: only allow forwarding to known 115 domains
-    const is115 =
-      parsedTarget.hostname.endsWith(".115.com") ||
-      parsedTarget.hostname.endsWith(".anxia.com") ||
-      parsedTarget.hostname.endsWith(".115vod.com");
-    if (!is115) {
-      return new Response("Forbidden segment host", { status: 403 });
-    }
+  const sign = url.searchParams.get("sign") || "";
+  const streamSecret = getStreamSecret(env);
+  const isValid = await verifyTsToken(targetUrl, sign, streamSecret);
+  if (!isValid) {
+    return new Response("Forbidden segment token", {
+      status: 403,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
 
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(targetUrl);
+  } catch {
+    return new Response("Invalid segment target URL", { status: 400 });
+  }
+
+  if (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") {
+    return new Response("Forbidden segment protocol", { status: 403 });
+  }
+
+  // Security check: only allow forwarding to known 115 domains
+  if (!isAllowedSegmentHost(parsedTarget.hostname)) {
+    return new Response("Forbidden segment host", { status: 403 });
+  }
+
+  try {
     const upstreamHeaders: Record<string, string> = {
       "User-Agent": DEFAULT_USER_AGENT,
       Origin: "https://115.com",
@@ -219,8 +311,15 @@ export async function handleTsSegmentRequest(request: Request, env: Env): Promis
     const headers = new Headers(upstreamRes.headers);
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Access-Control-Allow-Headers", "*");
-    headers.set("Content-Type", "video/mp2t");
-    headers.set("Cache-Control", "public, max-age=86400");
+
+    if (isUpstreamOk(upstreamRes)) {
+      if (!headers.get("Content-Type") || parsedTarget.pathname.toLowerCase().endsWith(".ts")) {
+        headers.set("Content-Type", "video/mp2t");
+      }
+      headers.set("Cache-Control", "public, max-age=86400");
+    } else {
+      headers.set("Cache-Control", "no-store");
+    }
 
     return new Response(upstreamRes.body, {
       status: upstreamRes.status,
@@ -238,11 +337,11 @@ export async function handleTsSegmentRequest(request: Request, env: Env): Promis
  * Prioritizes custom play domain over any workers.dev or API domain.
  */
 export function getPlayDomain(
-  env?: Partial<Env>,
+  env?: Partial<WorkerEnv>,
   config?: { worker_domain?: string } | null,
   detectedHost?: string
 ): string {
-  // 1. Explicit env configuration takes precedence (e.g. play.weitianshu.me)
+  // 1. Explicit env configuration takes precedence (e.g. play.example.com)
   if (env?.WORKER_DOMAIN && !env.WORKER_DOMAIN.includes("workers.dev")) {
     return env.WORKER_DOMAIN;
   }
@@ -265,8 +364,8 @@ export function getPlayDomain(
   if (config?.worker_domain) {
     return config.worker_domain;
   }
-  // 6. Hardcoded default play domain
-  return "play.weitianshu.me";
+  // 6. Fallback to detected host or empty string
+  return detectedHost || "";
 }
 
 /**
@@ -285,7 +384,7 @@ export function detectClientPlatform(ua: string): "mac" | "ios" | "android" | "w
  * Handles interactive player launcher web page tailored by User-Agent.
  * Invokes native desktop/mobile media players directly.
  */
-export async function handlePlayRequest(request: Request, env: Env): Promise<Response> {
+export async function handlePlayRequest(request: Request, env: WorkerEnv): Promise<Response> {
   const url = new URL(request.url);
   const pickcode = url.searchParams.get("p") || url.searchParams.get("pickcode") || "";
   const token = url.searchParams.get("sign") || url.searchParams.get("token") || "";
@@ -296,8 +395,10 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
     return new Response("Missing parameters", { status: 400 });
   }
 
+  const streamSecret = getStreamSecret(env);
+
   // Validate HMAC signature before rendering landing page or triggering deep-links
-  const isValid = await verifyStreamToken(pickcode, token, env.TG_BOT_TOKEN);
+  const isValid = await verifyStreamToken(pickcode, token, streamSecret);
   if (!isValid) {
     const expiredHtml = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -401,10 +502,21 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
     });
   }
 
+  // Read KV user config so playHost honors worker_domain (/setdomain)
+  let config: { worker_domain?: string } | null = null;
+  if (env.CONFIG_KV && typeof env.CONFIG_KV.get === "function") {
+    try {
+      config = await new StorageService(env.CONFIG_KV).getUserConfig();
+    } catch (err) {
+      console.warn("[Play] Failed to load user config from KV:", err);
+    }
+  }
+
   // Stream URL & Deep Links
-  const playHost = getPlayDomain(env, null, url.host);
+  const playHost = getPlayDomain(env, config, url.host) || url.host;
   const streamUrl = `https://${playHost}/stream?p=${encodeURIComponent(pickcode)}&sign=${encodeURIComponent(token)}`;
   const cleanRawStreamUrl = streamUrl.replace(/^https?:\/\//, "");
+  const safeName = escapeHtml(name);
 
   const schemes = {
     iina: `iina://weblink?url=${encodeURIComponent(streamUrl)}`,
@@ -412,7 +524,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
     infuse: `infuse://open?url=${encodeURIComponent(streamUrl)}`,
     vlc: `vlc://${cleanRawStreamUrl}`,
     potplayer: `potplayer://${streamUrl}`,
-    mxplayer: `intent:${streamUrl}#Intent;type=video/*;package=com.mxtech.videoplayer.ad;end`,
+    mxplayer: `intent://${cleanRawStreamUrl}#Intent;scheme=https;type=video/*;end`,
   };
 
   let targetSchemeUrl = "";
@@ -421,6 +533,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
   else if (player === "vlc") targetSchemeUrl = schemes.vlc;
   else if (player === "infuse") targetSchemeUrl = schemes.infuse;
   else if (player === "potplayer") targetSchemeUrl = schemes.potplayer;
+  else if (player === "mxplayer") targetSchemeUrl = schemes.mxplayer;
 
   // Platform detection via User-Agent header
   const userAgent = request.headers.get("user-agent") || "";
@@ -475,7 +588,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>唤起本地播放器 - ${name}</title>
+  <title>唤起本地播放器 - ${safeName}</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -665,36 +778,36 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
 </head>
 <body>
   <div class="container">
-    <div class="badge" id="platformBadge">${platformMeta.badge}</div>
-    <h1>🎬 ${name}</h1>
+    <div class="badge" id="platformBadge">${escapeHtml(platformMeta.badge)}</div>
+    <h1>🎬 ${safeName}</h1>
     <div class="tip">⚡ 302 直连 115 国内高速机房，零中转跑满本地带宽：</div>
 
     <div class="player-list" id="platformPlayerList">
       <!-- Primary Player -->
-      <a href="${platformMeta.primaryPlayer.url}" class="player-card primary" id="primaryBtn">
+      <a href="${escapeHtml(platformMeta.primaryPlayer.url)}" class="player-card primary" id="primaryBtn">
         <div class="player-info">
           <span class="player-icon">${platformMeta.primaryPlayer.icon}</span>
           <div>
-            <div class="player-title">${platformMeta.primaryPlayer.name}</div>
-            <div class="player-desc">${platformMeta.primaryPlayer.desc}</div>
+            <div class="player-title">${escapeHtml(platformMeta.primaryPlayer.name)}</div>
+            <div class="player-desc">${escapeHtml(platformMeta.primaryPlayer.desc)}</div>
           </div>
         </div>
-        <span class="player-tag">${platformMeta.primaryPlayer.tag}</span>
+        <span class="player-tag">${escapeHtml(platformMeta.primaryPlayer.tag)}</span>
       </a>
 
       <!-- Secondary Players -->
       ${platformMeta.secondaryPlayers
         .map(
           (p) => `
-      <a href="${p.url}" class="player-card secondary">
+      <a href="${escapeHtml(p.url)}" class="player-card secondary">
         <div class="player-info">
           <span class="player-icon">${p.icon}</span>
           <div>
-            <div class="player-title">${p.name}</div>
-            <div class="player-desc">${p.desc}</div>
+            <div class="player-title">${escapeHtml(p.name)}</div>
+            <div class="player-desc">${escapeHtml(p.desc)}</div>
           </div>
         </div>
-        <span class="player-tag">${p.tag}</span>
+        <span class="player-tag">${escapeHtml(p.tag)}</span>
       </a>`
         )
         .join("")}
@@ -709,12 +822,12 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
     <details>
       <summary>👇 查看其他操作系统播放器协议</summary>
       <div class="other-players">
-        <a href="${schemes.iina}" class="mini-card"><span>🍎 IINA (Mac)</span> <span>iina://</span></a>
-        <a href="${schemes.nplayer}" class="mini-card"><span>📱 nPlayer (iOS / Android)</span> <span>nplayer-</span></a>
-        <a href="${schemes.infuse}" class="mini-card"><span>🔮 Infuse (Apple 全家桶)</span> <span>infuse://</span></a>
-        <a href="${schemes.potplayer}" class="mini-card"><span>⚡ PotPlayer (Windows)</span> <span>potplayer://</span></a>
-        <a href="${schemes.mxplayer}" class="mini-card"><span>🎬 MX Player (Android)</span> <span>intent://</span></a>
-        <a href="${schemes.vlc}" class="mini-card"><span>🟧 VLC (全平台通用)</span> <span>vlc://</span></a>
+        <a href="${escapeHtml(schemes.iina)}" class="mini-card"><span>🍎 IINA (Mac)</span> <span>iina://</span></a>
+        <a href="${escapeHtml(schemes.nplayer)}" class="mini-card"><span>📱 nPlayer (iOS / Android)</span> <span>nplayer-</span></a>
+        <a href="${escapeHtml(schemes.infuse)}" class="mini-card"><span>🔮 Infuse (Apple 全家桶)</span> <span>infuse://</span></a>
+        <a href="${escapeHtml(schemes.potplayer)}" class="mini-card"><span>⚡ PotPlayer (Windows)</span> <span>potplayer://</span></a>
+        <a href="${escapeHtml(schemes.mxplayer)}" class="mini-card"><span>🎬 MX Player (Android)</span> <span>intent://</span></a>
+        <a href="${escapeHtml(schemes.vlc)}" class="mini-card"><span>🟧 VLC (全平台通用)</span> <span>vlc://</span></a>
       </div>
     </details>
   </div>
@@ -722,7 +835,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
   <div id="toast">✅ 串流地址已成功复制到剪贴板！</div>
 
   <script>
-    const streamUrl = "${streamUrl}";
+    const streamUrl = ${escapeJsStringLiteral(streamUrl)};
 
     // Copy Button Handler
     document.getElementById('copyBtn').addEventListener('click', function() {
@@ -746,7 +859,7 @@ export async function handlePlayRequest(request: Request, env: Env): Promise<Res
     }
 
     // Auto-invoke if explicit player is requested
-    const targetScheme = "${targetSchemeUrl}";
+    const targetScheme = ${escapeJsStringLiteral(targetSchemeUrl)};
     if (targetScheme) {
       setTimeout(() => {
         window.location.href = targetScheme;

@@ -82,16 +82,77 @@ export async function deleteOfflineTasks(
   }
 }
 
+const OFFLINE_TASKS_MAX_PAGES = 5;
+const OFFLINE_TASKS_DEFAULT_PAGE_SIZE = 30;
+
+function namesMatch(a: string, b: string): boolean {
+  const cleanA = a.replace(/\.torrent$/i, "").trim().toLowerCase();
+  const cleanB = b.replace(/\.torrent$/i, "").trim().toLowerCase();
+  if (!cleanA || !cleanB) return false;
+  if (cleanA === cleanB) return true;
+  if (cleanA.length < 3 || cleanB.length < 3) return false;
+  return cleanA.includes(cleanB) || cleanB.includes(cleanA);
+}
+
 export async function getOfflineTasks(client: U115Client): Promise<any[]> {
+  const allTasks: any[] = [];
+  const seenHashes = new Set<string>();
+
   try {
-    const res = await fetch(API_ENDPOINTS.U115_OFFLINE_TASKS, {
-      headers: client.getHeaders(),
-    });
-    const data: any = await res.json();
-    return data.tasks && Array.isArray(data.tasks) ? data.tasks : [];
+    for (let page = 1; page <= OFFLINE_TASKS_MAX_PAGES; page++) {
+      const url = new URL(API_ENDPOINTS.U115_OFFLINE_TASKS);
+      url.searchParams.set("page", String(page));
+
+      const res = await fetch(url.toString(), {
+        headers: client.getHeaders(),
+      });
+      if (res.ok === false) {
+        break;
+      }
+
+      const data: any = await res.json();
+      const pageTasks = data?.tasks && Array.isArray(data.tasks) ? data.tasks : [];
+      if (pageTasks.length === 0) {
+        break;
+      }
+
+      let addedNewHashed = 0;
+      let pageHashedCount = 0;
+      for (const task of pageTasks) {
+        const hash = task?.info_hash ? String(task.info_hash).toLowerCase() : "";
+        if (hash) {
+          pageHashedCount++;
+          if (seenHashes.has(hash)) continue;
+          seenHashes.add(hash);
+          addedNewHashed++;
+        }
+        allTasks.push(task);
+      }
+
+      if (pageHashedCount > 0 && addedNewHashed === 0) {
+        break;
+      }
+
+      const pageCount = Number(data?.page_count);
+      if (Number.isFinite(pageCount) && pageCount > 0 && page >= pageCount) {
+        break;
+      }
+
+      const totalCount = Number(data?.count);
+      if (Number.isFinite(totalCount) && totalCount >= 0 && allTasks.length >= totalCount) {
+        break;
+      }
+
+      const pageRow = Number(data?.page_row) > 0 ? Number(data.page_row) : OFFLINE_TASKS_DEFAULT_PAGE_SIZE;
+      if (pageTasks.length < pageRow && !(Number.isFinite(pageCount) && pageCount > 0)) {
+        break;
+      }
+    }
+
+    return allTasks;
   } catch (err) {
     console.error("[115 getOfflineTasks] Error:", err);
-    return [];
+    return allTasks;
   }
 }
 
@@ -120,11 +181,8 @@ export async function findTaskVideoFile(
     const h = String(t.info_hash || "").toLowerCase();
     if (h && h === hashClean) return true;
     if (t.url && t.url.toLowerCase().includes(hashClean)) return true;
-    if (fallbackName && t.name) {
-      const cleanName = fallbackName.replace(/\.torrent$/i, "").toLowerCase();
-      if (t.name.toLowerCase().includes(cleanName) || cleanName.includes(t.name.toLowerCase())) {
-        return true;
-      }
+    if (fallbackName && t.name && namesMatch(String(t.name), fallbackName)) {
+      return true;
     }
     return false;
   });
@@ -174,11 +232,7 @@ export async function findTaskVideoFile(
 
     if (!video && task.name) {
       const targetItems = await client.listFiles(targetCid);
-      const cleanTaskName = task.name.replace(/\.torrent$/i, "").toLowerCase();
-      const matched = targetItems.find((it) => {
-        const itName = String(it.n || "").toLowerCase();
-        return itName === cleanTaskName || itName.includes(cleanTaskName) || cleanTaskName.includes(itName);
-      });
+      const matched = targetItems.find((it) => namesMatch(String(it.n || ""), String(task.name)));
 
       if (matched) {
         if (matched.cid) {
@@ -206,14 +260,10 @@ export async function findTaskVideoFile(
     };
   }
 
-  // 2. Fallback: search targetCid ONLY by fallbackName
-  if (fallbackName) {
-    const cleanFallback = fallbackName.replace(/\.torrent$/i, "").toLowerCase();
+  // 2. Fallback: search targetCid ONLY by fallbackName (ignore tiny < 3 char substrings)
+  if (fallbackName && fallbackName.replace(/\.torrent$/i, "").trim().length >= 3) {
     const targetItems = await client.listFiles(targetCid);
-    const matched = targetItems.find((it) => {
-      const itName = String(it.n || "").toLowerCase();
-      return itName === cleanFallback || itName.includes(cleanFallback) || cleanFallback.includes(itName);
-    });
+    const matched = targetItems.find((it) => namesMatch(String(it.n || ""), fallbackName));
 
     if (matched) {
       if (matched.cid) {

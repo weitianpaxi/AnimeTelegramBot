@@ -1,6 +1,217 @@
 import { BangumiService } from "../bangumi";
-import { evaluateFile, parseTitle } from "../../utils/parser";
+import { ALLOWED_SUBTITLE_EXTS, evaluateFile, parseTitle } from "../../utils/parser";
+import { sanitizeDriveName } from "./fs";
 import type { U115Client } from "../u115";
+
+const CHINESE_NUMERALS: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+};
+
+function parseChineseOrArabicInt(token: string): number | null {
+  if (/^\d+$/.test(token)) {
+    const num = parseInt(token, 10);
+    return Number.isFinite(num) ? num : null;
+  }
+  if (token in CHINESE_NUMERALS) {
+    return CHINESE_NUMERALS[token];
+  }
+  if (token.startsWith("十") && token.length === 2 && token[1] in CHINESE_NUMERALS) {
+    return 10 + CHINESE_NUMERALS[token[1]];
+  }
+  return null;
+}
+
+/**
+ * Extracts an explicitly specified season number from a release or task title.
+ * Returns null if no explicit season indicator is present.
+ */
+export function extractExplicitSeason(title: string): number | null {
+  if (!title) return null;
+
+  const cnMatch = title.match(/第\s*(十[一二三四五六七八九]?|[一二三四五六七八九]|\d{1,2})\s*[季期部]/);
+  if (cnMatch && cnMatch[1]) {
+    const num = parseChineseOrArabicInt(cnMatch[1]);
+    if (num !== null && num >= 1 && num <= 20) {
+      return num;
+    }
+  }
+
+  const seasonWordMatch =
+    title.match(/\bSeason\s*(\d{1,2})\b/i) ||
+    title.match(/\b(\d{1,2})(?:st|nd|rd|th)\s*Season\b/i);
+  if (seasonWordMatch && seasonWordMatch[1]) {
+    const num = parseInt(seasonWordMatch[1], 10);
+    if (num >= 1 && num <= 20) {
+      return num;
+    }
+  }
+
+  const shortSMatch = title.match(/(?:^|[\s\[【(._-])S(\d{1,2})(?:E\d+|(?=$|[\s\]】)._-]))/i);
+  if (shortSMatch && shortSMatch[1]) {
+    const num = parseInt(shortSMatch[1], 10);
+    if (num >= 1 && num <= 20) {
+      return num;
+    }
+  }
+
+  return null;
+}
+
+function hasCjk(str: string): boolean {
+  return /[\u4e00-\u9fff\u3040-\u30ff]/.test(str);
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Checks whether an offline task or folder name matches candidate anime names,
+ * avoiding false positives on short substrings and mismatched explicit seasons.
+ */
+export function isTaskMatchingAnime(
+  taskName: string,
+  candidates: Array<string | undefined>,
+  expectedSeason?: number
+): boolean {
+  const cleanTask = taskName.replace(/\.torrent$/i, "").trim().toLowerCase();
+  if (!cleanTask) return false;
+
+  if (expectedSeason !== undefined) {
+    const taskSeason = extractExplicitSeason(taskName);
+    if (taskSeason !== null && taskSeason !== expectedSeason) {
+      return false;
+    }
+  }
+
+  const taskBase = cleanTask.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+
+  for (const rawCand of candidates) {
+    if (!rawCand) continue;
+    const cand = rawCand.trim().toLowerCase();
+    if (!cand) continue;
+
+    if (cleanTask === cand || taskBase === cand) {
+      return true;
+    }
+
+    if (hasCjk(cand)) {
+      if (cand.length >= 2 && cleanTask.includes(cand)) {
+        return true;
+      }
+    } else {
+      if (cand.length >= 3 && cleanTask.includes(cand)) {
+        return true;
+      }
+      if (cand.length === 2) {
+        const boundaryRegex = new RegExp(
+          `(?:^|[\\s\\[【(._-])${escapeRegExp(cand)}(?:$|[\\s\\]】)._-])`,
+          "i"
+        );
+        if (boundaryRegex.test(cleanTask)) {
+          return true;
+        }
+      }
+    }
+
+    const reverseMinOk = hasCjk(taskBase) ? taskBase.length >= 3 : taskBase.length >= 4;
+    if (reverseMinOk && cand.includes(taskBase)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function extractSubtitleLangSuffix(fileName: string, ext: string, officialTitle: string): string {
+  const stem = fileName.slice(0, fileName.length - ext.length);
+
+  const dotSuffixMatch = stem.match(
+    /\.(chs|cht|sc|tc|jp|jpn|ja|en|eng|zh|zh-cn|zh-tw|zh-hans|zh-hant|chs[-_]?jp|cht[-_]?jp|jpsc|jptc|scjp|tcjp|gb|big5)$/i
+  );
+  if (dotSuffixMatch) {
+    return `.${dotSuffixMatch[1].toLowerCase()}`;
+  }
+
+  const bracketOrTrailingMatch = stem.match(
+    /(?:\[|【|\()(chs|cht|sc|tc|jpsc|jptc|scjp|tcjp|zh-hans|zh-hant|big5|jp|jpn)(?:\]|】|\))|[._-](chs|cht|sc|tc|jpsc|jptc|scjp|tcjp|zh-hans|zh-hant|big5|jp|jpn)$/i
+  );
+  const token = bracketOrTrailingMatch?.[1] || bracketOrTrailingMatch?.[2];
+  if (token) {
+    return `.${token.toLowerCase()}`;
+  }
+
+  if (!/简日|简中|简体/.test(officialTitle) && /简日|简中|简体/.test(stem)) {
+    return ".chs";
+  }
+  if (!/繁日|繁中|繁体/.test(officialTitle) && /繁日|繁中|繁体/.test(stem)) {
+    return ".cht";
+  }
+
+  return "";
+}
+
+async function flattenDirectory(
+  client: U115Client,
+  dirCid: string,
+  seasonCid: string,
+  visited: Set<string>,
+  stats: { moved: number }
+): Promise<void> {
+  if (!dirCid || dirCid === "0" || dirCid === seasonCid || visited.has(dirCid)) {
+    return;
+  }
+  visited.add(dirCid);
+
+  const items = await client.listFilesStrict(dirCid);
+  const subDirs: string[] = [];
+  const fidsToMove: string[] = [];
+  const junkFidsToDelete: string[] = [];
+
+  for (const item of items) {
+    if (item.cid && String(item.cid) !== String(dirCid) && !item.fid) {
+      subDirs.push(String(item.cid));
+    } else if (item.fid) {
+      const fileName = String(item.n || "");
+      const fileSize = typeof item.s === "number" ? item.s : undefined;
+      const evaluation = evaluateFile(fileName, fileSize);
+      if (evaluation === "keep_video" || evaluation === "keep_sub") {
+        fidsToMove.push(String(item.fid));
+      } else {
+        junkFidsToDelete.push(String(item.fid));
+      }
+    }
+  }
+
+  for (const subCid of subDirs) {
+    await flattenDirectory(client, subCid, seasonCid, visited, stats);
+  }
+
+  if (fidsToMove.length > 0) {
+    const movedOk = await client.moveFiles(seasonCid, fidsToMove);
+    if (movedOk) {
+      stats.moved += fidsToMove.length;
+    }
+  }
+
+  if (junkFidsToDelete.length > 0) {
+    await client.deleteFiles(junkFidsToDelete);
+  }
+
+  const remaining = await client.listFilesStrict(dirCid);
+  if (remaining.length === 0) {
+    await client.deleteFiles([dirCid]);
+  }
+}
 
 export async function findMainVideoFile(
   client: U115Client,
@@ -16,7 +227,7 @@ export async function findMainVideoFile(
   const scan = async (cid: string) => {
     const items = await client.listFiles(cid);
     for (const item of items) {
-      if (item.cid && String(item.cid) !== String(cid)) {
+      if (item.cid && String(item.cid) !== String(cid) && !item.fid) {
         await scan(String(item.cid));
       } else if (item.fid) {
         const fileName = String(item.n || "");
@@ -60,13 +271,19 @@ export async function cleanJunkAndEmptyFolders(
   let preservedVideosCount = 0;
   let preservedSubsCount = 0;
 
+  const hasCustomListFiles =
+    Object.prototype.hasOwnProperty.call(client, "listFiles") &&
+    !Object.prototype.hasOwnProperty.call(client, "listFilesStrict");
+  const readDir = (cid: string): Promise<any[]> =>
+    hasCustomListFiles ? client.listFiles(cid) : client.listFilesStrict(cid);
+
   const processFolder = async (cid: string, isRoot: boolean): Promise<boolean> => {
-    const items = await client.listFiles(cid);
+    const items = await readDir(cid);
     const junkFidsToDelete: string[] = [];
     const subDirCids: string[] = [];
 
     for (const item of items) {
-      if (item.cid && String(item.cid) !== String(cid)) {
+      if (item.cid && String(item.cid) !== String(cid) && !item.fid) {
         subDirCids.push(String(item.cid));
       } else if (item.fid) {
         const fileName = String(item.n || "");
@@ -108,7 +325,7 @@ export async function cleanJunkAndEmptyFolders(
     }
 
     if (!isRoot) {
-      const remaining = await client.listFiles(cid);
+      const remaining = await readDir(cid);
       return remaining.length === 0;
     }
 
@@ -137,14 +354,18 @@ export async function organizeSeasonDir(
   rootCid: string = "0",
   explicitOfficialName?: string
 ): Promise<{ moved: number; renamed: number; sampleNames: string[]; officialTitle: string; season: number }> {
-  let officialTitle = explicitOfficialName || animeName;
+  if (targetCid === "0") {
+    throw new Error("Refusing to organize 115 root directory (CID 0)");
+  }
+
+  let rawOfficialTitle = explicitOfficialName || animeName;
   let resolvedSeason = season;
 
   if (!explicitOfficialName) {
     try {
       const bgmMeta = await BangumiService.matchAnime(animeName);
       if (bgmMeta) {
-        officialTitle = bgmMeta.officialTitle;
+        rawOfficialTitle = bgmMeta.officialTitle;
         if (season === 1 && bgmMeta.season > 1) {
           resolvedSeason = bgmMeta.season;
         }
@@ -154,138 +375,154 @@ export async function organizeSeasonDir(
     }
   }
 
-  const seasonCid = targetCid || (await client.ensureAnimeDir(officialTitle, resolvedSeason, rootCid));
+  const officialTitle =
+    sanitizeDriveName(rawOfficialTitle) || sanitizeDriveName(animeName) || "Anime";
+
+  const seasonCid =
+    targetCid || (await client.ensureAnimeDir(officialTitle, resolvedSeason, rootCid));
+
+  if (!seasonCid || seasonCid === "0") {
+    throw new Error("Refusing to organize 115 root directory (CID 0)");
+  }
+
   const sStr = String(resolvedSeason).padStart(2, "0");
-  let movedCount = 0;
+  const stats = { moved: 0 };
   let renamedCount = 0;
   const sampleNames: string[] = [];
+  const visitedDirs = new Set<string>([seasonCid]);
+
+  // Verify seasonCid can be strictly listed before performing any task or folder operations
+  const initialSeasonItems = await client.listFilesStrict(seasonCid);
+  const seasonSubDirCids = new Set<string>(
+    initialSeasonItems
+      .filter((it: any) => it.cid && String(it.cid) !== String(seasonCid) && !it.fid)
+      .map((it: any) => String(it.cid))
+  );
+  const seasonFileFids = new Set<string>(
+    initialSeasonItems.filter((it: any) => it.fid).map((it: any) => String(it.fid))
+  );
 
   // Step 1: Scan offline task list
   const tasks = await client.getOfflineTasks();
   const matchingTasks = tasks.filter(
     (t) =>
-      (t.name.toLowerCase().includes(animeName.toLowerCase()) ||
-        animeName.toLowerCase().includes(t.name.toLowerCase()) ||
-        (officialTitle && t.name.toLowerCase().includes(officialTitle.toLowerCase()))) &&
       (t.status === 2 || t.percentDone === 100) &&
-      t.file_id
+      t.file_id &&
+      isTaskMatchingAnime(
+        String(t.name || ""),
+        [animeName, rawOfficialTitle, officialTitle],
+        resolvedSeason
+      )
   );
-
-  const taskFidsToDelete: string[] = [];
 
   for (const t of matchingTasks) {
     const taskFileId = String(t.file_id);
-    if (taskFileId === seasonCid) continue;
-
-    const innerItems = await client.listFiles(taskFileId);
-    if (innerItems.length > 0) {
-      const mediaFids: string[] = [];
-      for (const item of innerItems) {
-        if (item.fid) mediaFids.push(String(item.fid));
-      }
-      if (mediaFids.length > 0) {
-        const success = await client.moveFiles(seasonCid, mediaFids);
-        if (success) {
-          movedCount += mediaFids.length;
-          taskFidsToDelete.push(taskFileId);
-        }
-      } else {
-        taskFidsToDelete.push(taskFileId);
-      }
-    } else {
-      const success = await client.moveFiles(seasonCid, [taskFileId]);
-      if (success) movedCount += 1;
-    }
-  }
-
-  if (taskFidsToDelete.length > 0) {
-    console.log(`[115 Organize] Deleting ${taskFidsToDelete.length} obsolete task folders...`);
-    await client.deleteFiles(taskFidsToDelete);
-  }
-
-  // Step 2: Flatten subfolders inside seasonCid
-  const seasonItems = await client.listFiles(seasonCid);
-  const subDirs = seasonItems.filter((it: any) => it.cid && String(it.cid) !== String(seasonCid));
-  const subDirsToDelete: string[] = [];
-
-  for (const dir of subDirs) {
-    const dirCid = String(dir.cid);
-    const innerFiles = await client.listFiles(dirCid);
-    const fidsToMove: string[] = [];
-    for (const f of innerFiles) {
-      if (f.fid) fidsToMove.push(String(f.fid));
-    }
-    if (fidsToMove.length > 0) {
-      const success = await client.moveFiles(seasonCid, fidsToMove);
-      if (success) {
-        movedCount += fidsToMove.length;
-        subDirsToDelete.push(dirCid);
-      }
-    } else {
-      subDirsToDelete.push(dirCid);
-    }
-  }
-
-  if (subDirsToDelete.length > 0) {
-    console.log(`[115 Organize] Deleting ${subDirsToDelete.length} empty nested subfolders inside Season dir...`);
-    await client.deleteFiles(subDirsToDelete);
-  }
-
-  // Step 3: Rename files to standard format
-  const currentFiles = await client.listFiles(seasonCid);
-  const junkFidsToDelete: string[] = [];
-
-  for (const file of currentFiles) {
-    if (!file.fid) continue;
-    const oldName = file.n;
-    const lower = oldName.toLowerCase();
-
     if (
-      lower.endsWith(".url") ||
-      lower.endsWith(".torrent") ||
-      lower.endsWith(".htm") ||
-      lower.endsWith(".html") ||
-      (lower.endsWith(".txt") &&
-        (lower.includes("thz") ||
-          lower.includes("url") ||
-          lower.includes("声明") ||
-          lower.includes("更多") ||
-          lower.includes("发布")))
+      taskFileId === seasonCid ||
+      taskFileId === "0" ||
+      seasonSubDirCids.has(taskFileId) ||
+      seasonFileFids.has(taskFileId)
     ) {
-      junkFidsToDelete.push(String(file.fid));
       continue;
     }
 
-    const parsed = parseTitle(oldName);
-    const extMatch = oldName.match(/\.([a-zA-Z0-9]+)$/);
-    const ext = extMatch ? `.${extMatch[1]}` : ".mkv";
+    const innerItems = await client.listFiles(taskFileId);
+    if (innerItems.length > 0) {
+      await flattenDirectory(client, taskFileId, seasonCid, visitedDirs, stats);
+    } else {
+      const success = await client.moveFiles(seasonCid, [taskFileId]);
+      if (success) stats.moved += 1;
+    }
+  }
 
-    if (parsed.episodes.length > 0) {
-      const epNum = parsed.episodes[0];
-      const epStr = String(epNum).padStart(2, "0");
-      const standardName = `${officialTitle} S${sStr}E${epStr}${ext}`;
+  // Step 2: Recursively flatten subfolders inside seasonCid using strict listing
+  const seasonItems = await client.listFilesStrict(seasonCid);
+  const subDirs = seasonItems.filter(
+    (it: any) => it.cid && String(it.cid) !== String(seasonCid) && !it.fid
+  );
 
-      if (oldName !== standardName) {
-        const success = await client.renameFile(String(file.fid), standardName);
-        if (success) {
-          renamedCount += 1;
-          if (sampleNames.length < 3) {
-            sampleNames.push(standardName);
-          }
-        }
-      } else if (sampleNames.length < 3) {
-        sampleNames.push(standardName);
-      }
+  for (const dir of subDirs) {
+    await flattenDirectory(client, String(dir.cid), seasonCid, visitedDirs, stats);
+  }
+
+  // Step 3: Clean junk and rename media/subtitle files to standard format
+  const currentFiles = await client.listFilesStrict(seasonCid);
+  const junkFidsToDelete: string[] = [];
+  const keptFiles: Array<{ file: any; evaluation: "keep_video" | "keep_sub" }> = [];
+  const occupiedNames = new Set<string>();
+
+  for (const file of currentFiles) {
+    if (!file.fid) continue;
+    const oldName = String(file.n || "");
+    const fileSize = typeof file.s === "number" ? file.s : undefined;
+    const evaluation = evaluateFile(oldName, fileSize);
+
+    if (evaluation === "junk") {
+      junkFidsToDelete.push(String(file.fid));
+    } else {
+      keptFiles.push({ file, evaluation });
+      occupiedNames.add(oldName.toLowerCase());
     }
   }
 
   if (junkFidsToDelete.length > 0) {
-    console.log(`[115 Organize] Deleting ${junkFidsToDelete.length} junk ad files...`);
+    console.log(`[115 Organize] Deleting ${junkFidsToDelete.length} junk files...`);
     await client.deleteFiles(junkFidsToDelete);
   }
 
+  for (const { file, evaluation } of keptFiles) {
+    const oldName = String(file.n || "");
+    const parsed = parseTitle(oldName);
+    const extMatch = oldName.match(/\.([a-zA-Z0-9]+)$/);
+    const ext = extMatch ? `.${extMatch[1]}` : ".mkv";
+    const isSubtitle = evaluation === "keep_sub" || ALLOWED_SUBTITLE_EXTS.has(ext.toLowerCase());
+
+    if (parsed.episodes.length > 0) {
+      const epNum = parsed.episodes[0];
+      const epStr = String(epNum).padStart(2, "0");
+      const subLangSuffix = isSubtitle
+        ? extractSubtitleLangSuffix(oldName, ext, officialTitle)
+        : "";
+
+      const desiredBase = `${officialTitle} S${sStr}E${epStr}${subLangSuffix}`;
+      let finalName = `${desiredBase}${ext}`;
+
+      if (
+        finalName.toLowerCase() !== oldName.toLowerCase() &&
+        occupiedNames.has(finalName.toLowerCase())
+      ) {
+        let counter = 2;
+        while (counter <= 99) {
+          const candidate = `${desiredBase} (${counter})${ext}`;
+          if (
+            candidate.toLowerCase() === oldName.toLowerCase() ||
+            !occupiedNames.has(candidate.toLowerCase())
+          ) {
+            finalName = candidate;
+            break;
+          }
+          counter++;
+        }
+      }
+
+      if (oldName !== finalName) {
+        const success = await client.renameFile(String(file.fid), finalName);
+        if (success) {
+          occupiedNames.delete(oldName.toLowerCase());
+          occupiedNames.add(finalName.toLowerCase());
+          renamedCount += 1;
+          if (sampleNames.length < 3) {
+            sampleNames.push(finalName);
+          }
+        }
+      } else if (sampleNames.length < 3) {
+        sampleNames.push(finalName);
+      }
+    }
+  }
+
   return {
-    moved: movedCount,
+    moved: stats.moved,
     renamed: renamedCount,
     sampleNames,
     officialTitle,
@@ -299,38 +536,50 @@ export async function deleteAnimeAndTasks(
   rootCid: string = "0",
   explicitCid?: string
 ): Promise<{ deletedFolder: boolean; deletedTasksCount: number; officialTitle: string }> {
-  let officialTitle = animeName;
+  let rawOfficialTitle = animeName;
+  let resolvedSeason: number | undefined = extractExplicitSeason(animeName) ?? undefined;
   try {
     const bgmMeta = await BangumiService.matchAnime(animeName);
     if (bgmMeta) {
-      officialTitle = bgmMeta.officialTitle;
+      rawOfficialTitle = bgmMeta.officialTitle;
+      if (resolvedSeason === undefined) {
+        resolvedSeason = bgmMeta.season;
+      }
     }
   } catch {}
 
+  const officialTitle =
+    sanitizeDriveName(rawOfficialTitle) || sanitizeDriveName(animeName) || animeName;
+
   const tasks = await client.getOfflineTasks();
-  const matchingTasks = tasks.filter(
-    (t) =>
-      t.name.toLowerCase().includes(animeName.toLowerCase()) ||
-      animeName.toLowerCase().includes(t.name.toLowerCase()) ||
-      (officialTitle && t.name.toLowerCase().includes(officialTitle.toLowerCase()))
+  const matchingTasks = tasks.filter((t) =>
+    isTaskMatchingAnime(
+      String(t.name || ""),
+      [animeName, rawOfficialTitle, officialTitle],
+      resolvedSeason
+    )
   );
 
   let deletedTasksCount = 0;
   if (matchingTasks.length > 0) {
     const hashes = matchingTasks.map((t) => String(t.info_hash)).filter(Boolean);
-    const success = await client.deleteOfflineTasks(hashes, true);
-    if (success) {
-      deletedTasksCount = hashes.length;
+    if (hashes.length > 0) {
+      const success = await client.deleteOfflineTasks(hashes, true);
+      if (success) {
+        deletedTasksCount = hashes.length;
+      }
     }
   }
 
   let folderCidToDelete = explicitCid;
   if (!folderCidToDelete) {
-    const rootItems = await client.listFiles(rootCid);
+    const rootItems = await client.listFilesStrict(rootCid);
     const targetFolder = rootItems.find(
       (it: any) =>
         it.cid &&
-        (it.n === animeName || it.n === officialTitle || it.n.toLowerCase().includes(animeName.toLowerCase()))
+        String(it.cid) !== String(rootCid) &&
+        !it.fid &&
+        isTaskMatchingAnime(String(it.n || ""), [animeName, rawOfficialTitle, officialTitle])
     );
     if (targetFolder) {
       folderCidToDelete = String(targetFolder.cid);

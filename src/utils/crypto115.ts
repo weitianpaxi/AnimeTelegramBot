@@ -48,7 +48,7 @@ function getRandomNonZeroByte(): number {
 function stringToBytes(s: string): number[] {
   const ret: number[] = [];
   for (let i = 0; i < s.length; i++) {
-    ret.push(s.charCodeAt(i));
+    ret.push(s.charCodeAt(i) & 0xff);
   }
   return ret;
 }
@@ -56,7 +56,7 @@ function stringToBytes(s: string): number[] {
 function bytesToString(b: number[]): string {
   let ret = "";
   for (let i = 0; i < b.length; i++) {
-    ret += String.fromCharCode(b[i]);
+    ret += String.fromCharCode(b[i] & 0xff);
   }
   return ret;
 }
@@ -208,19 +208,22 @@ export function md5(s: string): string {
   return rhex(x[0]) + rhex(x[1]) + rhex(x[2]) + rhex(x[3]);
 }
 
-class RSA115 {
+const DEFAULT_RSA_N = BigInt(
+  "0x8686980c0f5a24c4b9d43020cd2c22703ff3f450756529058b1cf88f09b8602136477198a6e2683149659bd122c33592fdb5ad47944ad1ea4d36c6b172aad6338c3bb6ac6227502d010993ac967d1aef00f0c8e038de2e4d3bc2ec368af2e9f10a6f1eda4f7262f136420c07c331b871bf139f74f3010e3c4fe57df3afb71683"
+);
+const DEFAULT_RSA_E = BigInt("0x10001");
+
+export class RSA115 {
   private n: bigint;
   private e: bigint;
 
-  constructor() {
-    this.n = BigInt(
-      "0x8686980c0f5a24c4b9d43020cd2c22703ff3f450756529058b1cf88f09b8602136477198a6e2683149659bd122c33592fdb5ad47944ad1ea4d36c6b172aad6338c3bb6ac6227502d010993ac967d1aef00f0c8e038de2e4d3bc2ec368af2e9f10a6f1eda4f7262f136420c07c331b871bf139f74f3010e3c4fe57df3afb71683"
-    );
-    this.e = BigInt("0x10001");
+  constructor(n: bigint = DEFAULT_RSA_N, e: bigint = DEFAULT_RSA_E) {
+    this.n = n;
+    this.e = e;
   }
 
   a2hex(byteArray: number[]): string {
-    return byteArray.map((b) => ("0" + b.toString(16)).slice(-2)).join("");
+    return byteArray.map((b) => (b & 0xff).toString(16).padStart(2, "0")).join("");
   }
 
   hex2a(hex: string): string {
@@ -236,7 +239,7 @@ class RSA115 {
     const ba: number[] = [];
     let i = s.length - 1;
     while (i >= 0 && n > 0) {
-      ba[--n] = s.charCodeAt(i--);
+      ba[--n] = s.charCodeAt(i--) & 0xff;
     }
     ba[--n] = 0;
     while (n > 2) {
@@ -272,6 +275,7 @@ class RSA115 {
   }
 
   decrypt(text: string): string {
+    if (!text) return "";
     const a = BigInt("0x" + this.a2hex(stringToBytes(text)));
     const c = modPow(a, this.e, this.n);
     return this.pkcs1unpad2(c);
@@ -279,6 +283,8 @@ class RSA115 {
 }
 
 const rsaInstance = new RSA115();
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8");
 
 function m115_getkey(length: number, key: number[] | null): number[] {
   if (key != null) {
@@ -305,7 +311,7 @@ function xor115_enc(src: number[], srclen: number, key: number[], keylen: number
   return ret;
 }
 
-function m115_sym_encode(src: number[], srclen: number, key1: number[], key2: number[] | null): number[] {
+export function m115SymEncode(src: number[], srclen: number, key1: number[], key2: number[] | null): number[] {
   const k1 = m115_getkey(4, key1);
   const k2 = m115_getkey(12, key2);
   let ret = xor115_enc(src, srclen, k1, 4);
@@ -313,7 +319,7 @@ function m115_sym_encode(src: number[], srclen: number, key1: number[], key2: nu
   return xor115_enc(ret, srclen, k2, 12);
 }
 
-function m115_sym_decode(src: number[], srclen: number, key1: number[], key2: number[] | null): number[] {
+export function m115SymDecode(src: number[], srclen: number, key1: number[], key2: number[] | null): number[] {
   const k1 = m115_getkey(4, key1);
   const k2 = m115_getkey(12, key2);
   let ret = xor115_enc(src, srclen, k2, 12);
@@ -321,26 +327,26 @@ function m115_sym_decode(src: number[], srclen: number, key1: number[], key2: nu
   return xor115_enc(ret, srclen, k1, 4);
 }
 
-function m115_asym_encode(src: number[], srclen: number): string {
+export function m115AsymEncode(src: number[], srclen: number, rsa: RSA115 = rsaInstance): string {
   const m = 128 - 11;
   let ret = "";
   const chunks = Math.ceil(srclen / m);
   for (let i = 0; i < chunks; i++) {
     const start = i * m;
     const end = Math.min((i + 1) * m, srclen);
-    ret += rsaInstance.encrypt(bytesToString(src.slice(start, end)));
+    ret += rsa.encrypt(bytesToString(src.slice(start, end)));
   }
-  return toBase64(rsaInstance.hex2a(ret));
+  return toBase64(rsa.hex2a(ret));
 }
 
-function m115_asym_decode(src: number[], srclen: number): number[] {
+export function m115AsymDecode(src: number[], srclen: number, rsa: RSA115 = rsaInstance): number[] {
   const m = 128;
   let ret = "";
   const chunks = Math.ceil(srclen / m);
   for (let i = 0; i < chunks; i++) {
     const start = i * m;
     const end = Math.min((i + 1) * m, srclen);
-    ret += rsaInstance.decrypt(bytesToString(src.slice(start, end)));
+    ret += rsa.decrypt(bytesToString(src.slice(start, end)));
   }
   return stringToBytes(ret);
 }
@@ -366,26 +372,34 @@ function fromBase64(base64Str: string): string {
 }
 
 /**
- * Encodes payload for 115 proapi/app/chrome/downurl
+ * Encodes UTF-8 payload for 115 proapi/app/chrome/downurl
  */
-export function m115Encode(src: string, tm?: number): { data: string; key: number[] } {
+export function m115Encode(
+  src: string,
+  tm?: number,
+  rsa: RSA115 = rsaInstance
+): { data: string; key: number[] } {
   const timestamp = tm || Math.floor(Date.now() / 1000);
   const key = stringToBytes(md5(`!@###@#${timestamp}DFDR@#@#`));
-  let tmp = stringToBytes(src);
-  tmp = m115_sym_encode(tmp, tmp.length, key, null);
+  const utf8Bytes = Array.from(utf8Encoder.encode(src));
+  let tmp = m115SymEncode(utf8Bytes, utf8Bytes.length, key, null);
   tmp = key.slice(0, 16).concat(tmp);
 
   return {
-    data: m115_asym_encode(tmp, tmp.length),
+    data: m115AsymEncode(tmp, tmp.length, rsa),
     key,
   };
 }
 
 /**
- * Decodes encrypted response from 115 proapi/app/chrome/downurl
+ * Decodes encrypted UTF-8 response from 115 proapi/app/chrome/downurl
  */
-export function m115Decode(src: string, key: number[]): string {
+export function m115Decode(src: string, key: number[], rsa: RSA115 = rsaInstance): string {
   let tmp = stringToBytes(fromBase64(src));
-  tmp = m115_asym_decode(tmp, tmp.length);
-  return bytesToString(m115_sym_decode(tmp.slice(16), tmp.length - 16, key, tmp.slice(0, 16)));
+  tmp = m115AsymDecode(tmp, tmp.length, rsa);
+  if (tmp.length < 16) {
+    throw new Error("Invalid m115 encrypted payload");
+  }
+  const plainBytes = m115SymDecode(tmp.slice(16), tmp.length - 16, key, tmp.slice(0, 16));
+  return utf8Decoder.decode(new Uint8Array(plainBytes));
 }
