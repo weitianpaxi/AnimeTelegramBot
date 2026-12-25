@@ -16,7 +16,23 @@ import {
 } from "./callbacks/browser";
 import {
   renderSubscriptionList,
+  renderSubscriptionDetail,
+  renderSubscriptionEditor,
+  renderSubWizardCard,
   handleListSubsCallback,
+  handleSubListPageCallback,
+  handleSubSummaryCallback,
+  handleSubDetailCallback,
+  handleSubEditMenuCallback,
+  handleSubPatchCallback,
+  handleSubCheckOneCallback,
+  handleSubOrganizeOneCallback,
+  handleSubSyncOneCallback,
+  handleSubToggleDetailCallback,
+  handleSubDeleteDetailCallback,
+  handleSubWizardSwitchCallback,
+  handleSubWizardConfirmCallback,
+  handleSubWizardCancelCallback,
   handleSubQuickCallback,
   handleToggleSubCallback,
   handleUnsubBtnCallback,
@@ -47,6 +63,9 @@ import {
 // Re-export UI renderers and handlers for backward compatibility
 export {
   renderSubscriptionList,
+  renderSubscriptionDetail,
+  renderSubscriptionEditor,
+  renderSubWizardCard,
   renderSourceSelector,
   renderFolderBrowser,
   handleCheckLoginCallback,
@@ -56,6 +75,19 @@ export {
   handleSelectMagDirCallback,
   handleSetMagQuickCallback,
   handleListSubsCallback,
+  handleSubListPageCallback,
+  handleSubSummaryCallback,
+  handleSubDetailCallback,
+  handleSubEditMenuCallback,
+  handleSubPatchCallback,
+  handleSubCheckOneCallback,
+  handleSubOrganizeOneCallback,
+  handleSubSyncOneCallback,
+  handleSubToggleDetailCallback,
+  handleSubDeleteDetailCallback,
+  handleSubWizardSwitchCallback,
+  handleSubWizardConfirmCallback,
+  handleSubWizardCancelCallback,
   handleSubQuickCallback,
   handleToggleSubCallback,
   handleUnsubBtnCallback,
@@ -130,6 +162,112 @@ export async function handleCallback(
   // 5. Subscription List & Quick Subscription
   if (data === "list_subs") {
     await handleListSubsCallback(tg, subService, callbackId, chatId, storage);
+    return;
+  }
+
+  if (data.startsWith("sl:")) {
+    await handleSubListPageCallback(tg, subService, callbackId, chatId, messageId, data, storage);
+    return;
+  }
+
+  if (data === "sub_sum") {
+    await handleSubSummaryCallback(tg, subService, storage, callbackId, chatId);
+    return;
+  }
+
+  if (data.startsWith("sd:") || data.startsWith("sd_a:")) {
+    await handleSubDetailCallback(tg, subService, storage, callbackId, chatId, messageId, data);
+    return;
+  }
+
+  if (data.startsWith("se:") || data.startsWith("se_a:")) {
+    await handleSubEditMenuCallback(tg, subService, storage, callbackId, chatId, messageId, data);
+    return;
+  }
+
+  if (data.startsWith("sp:")) {
+    await handleSubPatchCallback(tg, subService, storage, callbackId, chatId, messageId, data);
+    return;
+  }
+
+  if (data.startsWith("sc:") || data.startsWith("sc_a:")) {
+    await handleSubCheckOneCallback(
+      tg,
+      subService,
+      storage,
+      env,
+      callbackId,
+      chatId,
+      messageId,
+      data
+    );
+    return;
+  }
+
+  if (data.startsWith("so:") || data.startsWith("so_a:")) {
+    await handleSubOrganizeOneCallback(
+      tg,
+      subService,
+      storage,
+      callbackId,
+      chatId,
+      messageId,
+      data
+    );
+    return;
+  }
+
+  if (data.startsWith("sy:") || data.startsWith("sy_a:")) {
+    await handleSubSyncOneCallback(tg, subService, storage, callbackId, chatId, messageId, data);
+    return;
+  }
+
+  if (data.startsWith("st:") || data.startsWith("st_a:")) {
+    await handleSubToggleDetailCallback(
+      tg,
+      subService,
+      storage,
+      callbackId,
+      chatId,
+      messageId,
+      data
+    );
+    return;
+  }
+
+  if (data.startsWith("su:") || data.startsWith("su_a:")) {
+    await handleSubDeleteDetailCallback(
+      tg,
+      subService,
+      storage,
+      callbackId,
+      chatId,
+      messageId,
+      data
+    );
+    return;
+  }
+
+  if (data.startsWith("sw_s:")) {
+    await handleSubWizardSwitchCallback(tg, storage, callbackId, chatId, messageId, data);
+    return;
+  }
+
+  if (data.startsWith("sw_c:") || data.startsWith("sw_a:")) {
+    await handleSubWizardConfirmCallback(
+      tg,
+      storage,
+      subService,
+      callbackId,
+      chatId,
+      messageId,
+      data
+    );
+    return;
+  }
+
+  if (data.startsWith("sw_x:")) {
+    await handleSubWizardCancelCallback(tg, callbackId, chatId, messageId);
     return;
   }
 

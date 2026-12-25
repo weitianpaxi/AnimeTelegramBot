@@ -13,9 +13,11 @@ export async function sendHelpMessage(tg: TelegramService, chatId: number | stri
     `📖 <b>支持的指令：</b>\n` +
     `• <code>/search &lt;作品名&gt;</code> — 搜索动漫并交互式选择不同字幕组/画质/版本\n` +
     `• <code>/dl &lt;作品名&gt; [字幕组]</code> — 直接下载或智能弹出多版本交互选择卡片\n` +
-    `• <code>/sub &lt;作品名&gt; [字幕组]</code> — 订阅新番，开启每 12 小时自动追更\n` +
+    `• <code>/sub &lt;作品名&gt; [字幕组]</code> — 智能选番向导订阅新番，每 4 小时自动追更\n` +
+    `• <code>/subedit &lt;作品名&gt; key=value...</code> — 修改订阅偏好（字幕组/画质/语言/偏移/起始集）\n` +
     `• <code>/unsub &lt;作品名&gt;</code> — 取消指定新番的自动追更订阅\n` +
-    `• <code>/subs</code> (或 <code>/sublist</code>) — 查看当前所有追更列表及进度\n` +
+    `• <code>/subs</code> (或 <code>/sublist</code>) — 分页筛选追更列表、查看详情与手动整理\n` +
+    `• <code>/summary</code> (或 <code>/report</code>) — 查看追更总览、缺集诊断与近 7 天动态\n` +
     `• <code>/checksub</code> — 立即手动触发一次全量追更巡检\n` +
     `• <code>/organize &lt;作品名&gt; [季数]</code> — 自动移动已完成离线文件并按 Bangumi 标准重命名\n` +
     `• <code>/delete &lt;作品名&gt;</code> — 从 115 中删除指定番剧目录并移除离线任务\n` +
@@ -34,9 +36,10 @@ export async function sendHelpMessage(tg: TelegramService, chatId: number | stri
     `• <code>/search SPY x FAMILY</code>\n` +
     `• <code>/dl "SPY x FAMILY" LoliHouse</code> 或 <code>/dl SPY x FAMILY | LoliHouse</code>\n` +
     `• <code>/sub 「葬送的芙莉莲 第二季」 喵萌奶茶屋</code>\n` +
+    `• <code>/subedit 葬送的芙莉莲 group=auto quality=1080p lang=CHS_JP offset=0</code>\n` +
     `• <code>/setdomain bot.yourdomain.com</code> (自定义串流域名)\n\n` +
     `✨ <b>特性说明：</b>\n` +
-    `支持磁力直下专属目录归档、多字幕组智能聚类、单集自选下载、IINA/nPlayer 串流播放、Bangumi 元数据与 12 小时云端定时自动追更！`;
+    `支持磁力直下专属目录归档、多字幕组智能聚类、单集自选下载、IINA/nPlayer 串流播放、Bangumi 元数据、每 4 小时云端自动追更与每日/每周 20:00 日报周报！`;
 
   await tg.sendMessage(chatId, helpText, { parse_mode: "HTML" });
 }
@@ -202,7 +205,7 @@ export async function handleStatusCommand(
         `🎬 流媒体播放域名: <code>${escapeHtml(displayPlayDomain)}</code>\n` +
         `📡 数据源策略: <b>${escapeHtml(sourceMap[currentSource])}</b>\n` +
         `🔔 活跃追更订阅: <b>${activeSubsCount}</b> 部 (总订阅: ${subs.length} 部)\n` +
-        `⏰ 自动巡检策略: <b>每天 2 次（每 12 小时）</b>\n\n` +
+        `⏰ 自动巡检策略: <b>每 4 小时（20:00 发送日报/周报）</b>\n\n` +
         `💡 如需管理，请点击下方快捷按钮：`,
       {
         parse_mode: "HTML",
@@ -214,15 +217,21 @@ export async function handleStatusCommand(
                 callback_data: "list_subs",
               },
               {
-                text: "📁 修改动漫保存目录",
-                callback_data: `browse_dir:${currentAnimeCid === "0" ? "0" : currentAnimeCid}`,
+                text: "📊 追番总结",
+                callback_data: "sub_sum",
               },
             ],
             [
               {
+                text: "📁 修改动漫保存目录",
+                callback_data: `browse_dir:${currentAnimeCid === "0" ? "0" : currentAnimeCid}`,
+              },
+              {
                 text: "🧲 修改磁力保存目录",
                 callback_data: `browse_mag_dir:${currentMagnetCid === "0" ? "0" : currentMagnetCid}`,
               },
+            ],
+            [
               {
                 text: "🌐 配置数据源",
                 callback_data: "menu_source",

@@ -15,6 +15,7 @@ import { U115Client } from "../src/services/u115";
 import { MikanProvider } from "../src/services/providers/mikan";
 import { DMHYProvider } from "../src/services/dmhy";
 import { BangumiService } from "../src/services/bangumi";
+import { SubscriptionScheduler } from "../src/services/scheduler";
 import { verifyStreamToken } from "../src/utils/security";
 import {
     extractRawMagnetLinks,
@@ -22,7 +23,14 @@ import {
     parseAnimeAndSubgroupInput,
     parseOrganizeInput,
 } from "../src/handlers/message";
-import { handleCallback } from "../src/handlers/callback";
+import {
+    handleCallback,
+    renderSubscriptionDetail,
+    renderSubscriptionEditor,
+    renderSubscriptionList,
+    renderSubWizardCard,
+} from "../src/handlers/callback";
+import { ensureCompactSubscriptionKeyboard } from "../src/handlers/callbacks/subscription";
 import {
     renderClusterSelectionCard,
     renderEpisodePicker,
@@ -1080,6 +1088,792 @@ describe("Handlers Wave 2 Security, UI & Refactor Tests", () => {
             const dlCall = tgCalls.find((c) => c.method === "sendMessage");
             expect(dlCall?.body.parse_mode).toBe("HTML");
             expect(String(dlCall?.body.text)).toContain("&lt;Bad&gt; &amp; Input");
+        });
+    });
+
+    describe("9. Wave 3 Smart Wizard, Enhanced /subs UI, /summary, /subedit & <=64-byte Guard", () => {
+        it("runs /sub smart wizard (sw_s switch, sw_c confirm, sw_a auto, sw_x cancel) and fast-subscribe with dual-source sync", async () => {
+            const env = createEnv();
+            const storage = new StorageService(env.CONFIG_KV);
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+            await storage.saveUserConfig({
+                cookie: "UID=ok",
+                anime_root_cid: "100",
+                anime_root_path: "/Anime",
+                preferred_source: "mikan",
+                updated_at: new Date().toISOString(),
+            });
+
+            const searchCandSpy = vi.spyOn(BangumiService, "searchAnimeCandidates").mockResolvedValue([
+                {
+                    subjectId: 101,
+                    name: "Steins;Gate",
+                    nameCn: "命运石之门",
+                    officialTitle: "命运石之门",
+                    season: 1,
+                    airDate: "2026-10-02", // Friday -> 5
+                    totalEps: 24,
+                    score: 9.0,
+                },
+                {
+                    subjectId: 202,
+                    name: "Steins;Gate 0",
+                    nameCn: "命运石之门 0",
+                    officialTitle: "命运石之门 0",
+                    season: 2,
+                    airDate: "2026-10-05", // Monday -> 1
+                    totalEps: 23,
+                    score: 8.5,
+                },
+            ]);
+            const mikanSpy = vi.spyOn(MikanProvider.prototype, "search").mockImplementation(async (query: string) => {
+                if (query === "Steins;Gate 0" || query === "命运石之门 0") {
+                    return [
+                        makeRelease({
+                            rawTitle: "[ANi] Steins;Gate 0 - 01 [4K][简繁内封]",
+                            group: "ANi",
+                            quality: "4K",
+                            lang: "简繁内封",
+                            langTag: "CHS_CHT",
+                            episodes: [1],
+                        }),
+                    ];
+                }
+                if (query === "Steins;Gate") {
+                    return [
+                        makeRelease({
+                            rawTitle: "[LoliHouse] Steins;Gate - 01 [1080p][简日双语]",
+                            group: "LoliHouse",
+                            quality: "1080p",
+                            lang: "简日双语",
+                            langTag: "CHS_JP",
+                            episodes: [1],
+                        }),
+                    ];
+                }
+                return [];
+            });
+            vi.spyOn(U115Client.prototype, "ensureAnimeDir").mockResolvedValue("cid-sg-2");
+            const scanSpy = vi.spyOn(U115Client.prototype, "scanSeasonEpisodes").mockResolvedValue([1, 2]);
+
+            // Multi-candidate triggers smart wizard even when subgroup omitted
+            await handleMessage(makeMessage("/sub 命运石之门"), env, "bot.example.com");
+            const wizMsg = tgCalls.filter((c) => c.method === "sendMessage").at(-1);
+            expect(wizMsg?.body.parse_mode).toBe("HTML");
+            expect(String(wizMsg?.body.text)).toContain("智能订阅向导");
+            const wizCallbacks = collectCallbacks(wizMsg?.body.reply_markup?.inline_keyboard);
+            const swS1 = wizCallbacks.find((c) => /^sw_s:[^:]+:1$/.test(c));
+            expect(swS1).toBeDefined();
+            expect(wizCallbacks.some((c) => c.startsWith("sw_c:"))).toBe(true);
+            expect(wizCallbacks.some((c) => c.startsWith("sw_a:"))).toBe(true);
+            expect(wizCallbacks.some((c) => c.startsWith("sw_x:"))).toBe(true);
+            for (const cb of wizCallbacks) {
+                expect(getUtf8ByteLength(cb)).toBeLessThanOrEqual(64);
+            }
+
+            // Switch candidate to index 1
+            tgCalls = [];
+            mikanSpy.mockClear();
+            await handleCallback(makeCallback(swS1!), env, "bot.example.com");
+            expect(mikanSpy).toHaveBeenCalledWith("命运石之门 0", "");
+            expect(mikanSpy).toHaveBeenCalledWith("Steins;Gate 0", "");
+            const switchedEdit = tgCalls.find((c) => c.method === "editMessageText");
+            expect(String(switchedEdit?.body.text)).toContain("命运石之门 0");
+            const switchedCallbacks = collectCallbacks(switchedEdit?.body.reply_markup?.inline_keyboard);
+            const swC0 = switchedCallbacks.find((c) => /^sw_c:[^:]+:0$/.test(c));
+            const swA = switchedCallbacks.find((c) => c.startsWith("sw_a:"));
+            const swX = switchedCallbacks.find((c) => c.startsWith("sw_x:"));
+            expect(swC0).toBeDefined();
+            expect(swA).toBeDefined();
+            expect(swX).toBeDefined();
+
+            // Confirm cluster (sw_c)
+            tgCalls = [];
+            await handleCallback(makeCallback(swC0!), env, "bot.example.com");
+            const savedClusterSub = await subSvc.getSubscription("命运石之门 0", 2);
+            expect(savedClusterSub).not.toBeNull();
+            expect(savedClusterSub?.subjectId).toBe(202);
+            expect(savedClusterSub?.airDate).toBe("2026-10-05");
+            expect(savedClusterSub?.airWeekday).toBe(1);
+            expect(savedClusterSub?.subgroup).toBe("ANi");
+            expect(savedClusterSub?.preferredQuality).toBe("4K");
+            expect(savedClusterSub?.preferredLang).toBe("CHS_CHT");
+            expect(savedClusterSub?.downloadedEpisodes).toEqual([1, 2]);
+            const confirmEdit = tgCalls.find((c) => c.method === "editMessageText");
+            expect(String(confirmEdit?.body.text)).toContain("4 小时");
+            const confirmCallbacks = collectCallbacks(confirmEdit?.body.reply_markup?.inline_keyboard);
+            expect(confirmCallbacks.some((c) => c.startsWith("sd:"))).toBe(true);
+            expect(confirmCallbacks.some((c) => c.startsWith("sc:"))).toBe(true);
+
+            // Confirm auto (sw_a) clears subgroup lock
+            tgCalls = [];
+            await handleCallback(makeCallback(swA!), env, "bot.example.com");
+            const savedAutoSub = await subSvc.getSubscription("命运石之门 0", 2);
+            expect(savedAutoSub?.subgroup).toBeUndefined();
+            expect(savedAutoSub?.preferredQuality).toBe("any");
+            expect(savedAutoSub?.preferredLang).toBe("any");
+
+            // Cancel (sw_x)
+            tgCalls = [];
+            await handleCallback(makeCallback(swX!), env, "bot.example.com");
+            expect(String(tgCalls.find((c) => c.method === "editMessageText")?.body.text)).toContain("已取消");
+
+            // Unambiguous single candidate + subgroup => fast subscribe immediately
+            searchCandSpy.mockResolvedValueOnce([
+                {
+                    subjectId: 400602,
+                    name: "葬送のフリーレン",
+                    nameCn: "葬送的芙莉莲",
+                    officialTitle: "葬送的芙莉莲",
+                    season: 1,
+                    airDate: "2026-10-02",
+                    totalEps: 28,
+                },
+            ]);
+            scanSpy.mockResolvedValueOnce([1, 3]);
+            tgCalls = [];
+            await handleMessage(makeMessage("/sub 葬送的芙莉莲 喵萌奶茶屋"), env, "bot.example.com");
+            const fastSub = await subSvc.getSubscription("葬送的芙莉莲", 1);
+            expect(fastSub).not.toBeNull();
+            expect(fastSub?.subjectId).toBe(400602);
+            expect(fastSub?.airWeekday).toBe(5);
+            expect(fastSub?.subgroup).toBe("喵萌奶茶屋");
+            expect(fastSub?.downloadedEpisodes).toEqual([1, 3]);
+            const fastMsg = tgCalls.filter((c) => c.method === "sendMessage").at(-1);
+            expect(String(fastMsg?.body.text)).toContain("4 小时");
+            expect(String(fastMsg?.body.text)).not.toContain("智能订阅向导");
+        });
+
+        it("inherits pushedEpisodes, preferredQuality, preferredLang, subjectId, and airDate from sel_cls to sub_q", async () => {
+            const env = createEnv();
+            const storage = new StorageService(env.CONFIG_KV);
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+            await storage.saveUserConfig({
+                cookie: "UID=ok",
+                anime_root_cid: "100",
+                anime_root_path: "/Anime",
+                updated_at: new Date().toISOString(),
+            });
+
+            const session = await SearchSessionService.saveSession(env.CONFIG_KV, {
+                animeName: "Frieren",
+                officialTitle: "葬送的芙莉莲",
+                originalTitle: "葬送のフリーレン",
+                season: 1,
+                subjectId: 400602,
+                airDate: "2026-10-02", // Friday -> 5
+                totalEps: 28,
+                clusters: [
+                    {
+                        clusterId: "c0",
+                        groupName: "LoliHouse",
+                        quality: "4K",
+                        lang: "简日双语",
+                        isBatch: false,
+                        episodeCount: 2,
+                        totalSizeBytes: 2_000_000_000,
+                        totalSizeFormatted: "2.00 GB",
+                        releases: [
+                            makeRelease({
+                                rawTitle: "[LoliHouse] Frieren - 01 [2160p][简日双语]",
+                                episodes: [1],
+                                quality: "4K",
+                                langTag: "CHS_JP",
+                                magnet: "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+                                group: "LoliHouse",
+                            }),
+                            makeRelease({
+                                rawTitle: "[LoliHouse] Frieren - 02 [2160p][简日双语]",
+                                episodes: [2],
+                                quality: "4K",
+                                langTag: "CHS_JP",
+                                magnet: "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+                                group: "LoliHouse",
+                            }),
+                        ],
+                    },
+                ],
+            });
+
+            vi.spyOn(U115Client.prototype, "ensureAnimeDir").mockResolvedValue("cid-frieren-1");
+            vi.spyOn(U115Client.prototype, "addOfflineTasks").mockResolvedValue({
+                state: true,
+                result: [
+                    { state: true, info_hash: "1111111111111111111111111111111111111111" },
+                    { state: true, info_hash: "2222222222222222222222222222222222222222" },
+                ],
+            });
+            vi.spyOn(U115Client.prototype, "organizeSeasonDir").mockResolvedValue({
+                moved: 2,
+                renamed: 2,
+                sampleNames: [],
+                officialTitle: "葬送的芙莉莲",
+                season: 1,
+            });
+            vi.spyOn(U115Client.prototype, "scanSeasonEpisodes").mockResolvedValue([3]);
+
+            await handleCallback(makeCallback(`sel_cls:${session.sessionId}:c0`), env, "bot.example.com");
+            const edit = tgCalls.filter((c) => c.method === "editMessageText").at(-1);
+            const subQ = collectCallbacks(edit?.body.reply_markup?.inline_keyboard).find((c) =>
+                c.startsWith("sub_q:")
+            );
+            expect(subQ).toBeDefined();
+
+            tgCalls = [];
+            await handleCallback(makeCallback(subQ!), env, "bot.example.com");
+            const sub = await subSvc.getSubscription("葬送的芙莉莲", 1);
+            expect(sub).not.toBeNull();
+            expect(sub?.subjectId).toBe(400602);
+            expect(sub?.airDate).toBe("2026-10-02");
+            expect(sub?.airWeekday).toBe(5);
+            expect(sub?.preferredQuality).toBe("4K");
+            expect(sub?.preferredLang).toBe("CHS_JP");
+            expect(sub?.downloadedEpisodes).toEqual([1, 2, 3]);
+            const subMsg = tgCalls.find((c) => c.method === "sendMessage");
+            expect(String(subMsg?.body.text)).toContain("4 小时");
+        }, 10000);
+
+        it("supports /subs filter tabs, pagination (10 subs), detail view, editor patches, sync, organize, toggle, delete, and checksub merge", async () => {
+            const env = createEnv();
+            const storage = new StorageService(env.CONFIG_KV);
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+            await storage.saveUserConfig({
+                cookie: "UID=ok",
+                anime_root_cid: "100",
+                anime_root_path: "/Anime",
+                updated_at: new Date().toISOString(),
+            });
+
+            vi.spyOn(BangumiService, "getEpisodes").mockRejectedValue(new Error("skip network"));
+
+            const createdIds: string[] = [];
+            for (let i = 1; i <= 10; i++) {
+                const sub = await subSvc.addSubscription({
+                    animeName: `Show ${i}`,
+                    officialTitle: `番剧 ${i}`,
+                    subgroup: i === 1 ? "LoliHouse" : undefined,
+                    lastSubgroup: i === 2 ? "ANi" : undefined,
+                    season: 1,
+                    targetCid: `cid-${i}`,
+                    targetPath: `/Anime/Show ${i}/Season 1/`,
+                    downloadedEpisodes: i === 1 ? [1, 2] : [1],
+                    totalEps: i === 1 ? 3 : 12,
+                    source: "auto",
+                    status: "active",
+                });
+                createdIds.push(sub.id);
+            }
+            // Mark sub 3 paused, sub 4 finished, sub 5 unhealthy, sub 1 pendingOrganize
+            await subSvc.updateSubscriptionProgress(createdIds[2], { status: "paused" });
+            await subSvc.updateSubscriptionProgress(createdIds[3], { status: "finished" });
+            await subSvc.updateSubscriptionProgress(createdIds[4], {
+                consecutiveFailures: 3,
+                lastError: "Timeout",
+            });
+            await subSvc.updateSubscriptionProgress(createdIds[0], {
+                pendingOrganize: [
+                    {
+                        episode: 3,
+                        hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        rawTitle: "Show 1 - 03",
+                        pushedAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+                        attempts: 1,
+                    },
+                ],
+            });
+
+            // Page 0
+            await handleMessage(makeMessage("/subs"), env, "bot.example.com");
+            const page0Msg = tgCalls.find((c) => c.method === "sendMessage");
+            expect(page0Msg?.body.parse_mode).toBe("HTML");
+            expect(String(page0Msg?.body.text)).toContain("追更中 8 | 暂停 1 | 完结 1 | 异常/待整理 2");
+            expect(String(page0Msg?.body.text)).toContain("番剧 1");
+            expect(String(page0Msg?.body.text)).not.toContain("番剧 6");
+            const page0Cbs = collectCallbacks(page0Msg?.body.reply_markup?.inline_keyboard);
+            expect(page0Cbs).toContain("sl:a:1");
+            expect(page0Cbs).toContain("sub_sum");
+            expect(page0Cbs).toContain("check_subs_now");
+            for (const cb of page0Cbs) expect(getUtf8ByteLength(cb)).toBeLessThanOrEqual(64);
+
+            // Page 1
+            tgCalls = [];
+            await handleCallback(makeCallback("sl:a:1"), env, "bot.example.com");
+            const page1Edit = tgCalls.find((c) => c.method === "editMessageText");
+            expect(String(page1Edit?.body.text)).toContain("番剧 6");
+            expect(String(page1Edit?.body.text)).toContain("番剧 10");
+            expect(String(page1Edit?.body.text)).not.toContain("《番剧 1》");
+
+            // Paused filter
+            tgCalls = [];
+            await handleCallback(makeCallback("sl:p:0"), env, "bot.example.com");
+            const pausedEdit = tgCalls.find((c) => c.method === "editMessageText");
+            expect(String(pausedEdit?.body.text)).toContain("番剧 3");
+            expect(String(pausedEdit?.body.text)).not.toContain("番剧 1");
+
+            // Issue filter
+            tgCalls = [];
+            await handleCallback(makeCallback("sl:e:0"), env, "bot.example.com");
+            const issueEdit = tgCalls.find((c) => c.method === "editMessageText");
+            expect(String(issueEdit?.body.text)).toContain("番剧 1");
+            expect(String(issueEdit?.body.text)).toContain("番剧 5");
+            expect(String(issueEdit?.body.text)).not.toContain("番剧 2");
+
+            // Detail view (sd:)
+            const sub1Id = createdIds[0];
+            tgCalls = [];
+            await handleCallback(makeCallback(`sd:${sub1Id}`), env, "bot.example.com");
+            const detailEdit = tgCalls.find((c) => c.method === "editMessageText");
+            expect(String(detailEdit?.body.text)).toContain("番剧 1");
+            expect(String(detailEdit?.body.text)).toContain("待整理队列");
+            const detailCbs = collectCallbacks(detailEdit?.body.reply_markup?.inline_keyboard);
+            expect(detailCbs).toContain(`sc:${sub1Id}`);
+            expect(detailCbs).toContain(`so:${sub1Id}`);
+            expect(detailCbs).toContain(`sy:${sub1Id}`);
+            expect(detailCbs).toContain(`se:${sub1Id}`);
+            expect(detailCbs).toContain(`st:${sub1Id}`);
+            expect(detailCbs).toContain(`su:${sub1Id}`);
+            expect(detailCbs).toContain("sl:a:0");
+
+            // Preference editor (se: -> sp:)
+            tgCalls = [];
+            await handleCallback(makeCallback(`se:${sub1Id}`), env, "bot.example.com");
+            const editorEdit = tgCalls.find((c) => c.method === "editMessageText");
+            const editorRows = editorEdit?.body.reply_markup?.inline_keyboard || [];
+            const allEditorBtns = editorRows.flat() as Array<{ text: string; callback_data?: string }>;
+            for (const btn of allEditorBtns) {
+                if (btn.callback_data) expect(getUtf8ByteLength(btn.callback_data)).toBeLessThanOrEqual(64);
+            }
+            const btn4k = allEditorBtns.find((b) => b.text.includes("4K"));
+            const btnAutoGroup = allEditorBtns.find((b) => b.text.includes("多源自动"));
+            expect(btn4k?.callback_data).toMatch(/^sp:/);
+            expect(btnAutoGroup?.callback_data).toMatch(/^sp:/);
+
+            tgCalls = [];
+            await handleCallback(makeCallback(btn4k!.callback_data!), env, "bot.example.com");
+            expect((await subSvc.getSubscription(sub1Id))?.preferredQuality).toBe("4K");
+
+            tgCalls = [];
+            await handleCallback(makeCallback(btnAutoGroup!.callback_data!), env, "bot.example.com");
+            expect((await subSvc.getSubscription(sub1Id))?.subgroup).toBeUndefined();
+
+            // Sync 115 (sy:)
+            vi.spyOn(U115Client.prototype, "scanSeasonEpisodes").mockResolvedValueOnce([1, 2, 3]);
+            tgCalls = [];
+            await handleCallback(makeCallback(`sy:${sub1Id}`), env, "bot.example.com");
+            expect((await subSvc.getSubscription(sub1Id))?.downloadedEpisodes).toEqual([1, 2, 3]);
+            expect(String(tgCalls.find((c) => c.method === "answerCallbackQuery")?.body.text)).toContain("新增 1 集");
+
+            // Organize single sub (so:) clears pendingOrganize and auto-finishes when totalEps met
+            vi.spyOn(U115Client.prototype, "organizeSeasonDir").mockResolvedValueOnce({
+                moved: 1,
+                renamed: 1,
+                sampleNames: ["S01E03.mkv"],
+                officialTitle: "番剧 1",
+                season: 1,
+            });
+            tgCalls = [];
+            await handleCallback(makeCallback(`so:${sub1Id}`), env, "bot.example.com");
+            const afterOrg = await subSvc.getSubscription(sub1Id);
+            expect(afterOrg?.pendingOrganize).toEqual([]);
+            expect(afterOrg?.status).toBe("finished");
+
+            // Toggle detail (st:)
+            tgCalls = [];
+            await handleCallback(makeCallback(`st:${sub1Id}`), env, "bot.example.com");
+            expect((await subSvc.getSubscription(sub1Id))?.status).toBe("active");
+            expect(tgCalls.some((c) => c.method === "editMessageText")).toBe(true);
+
+            // Delete detail (su:)
+            tgCalls = [];
+            await handleCallback(makeCallback(`su:${sub1Id}`), env, "bot.example.com");
+            expect(await subSvc.getSubscription(sub1Id)).toBeNull();
+            expect(String(tgCalls.find((c) => c.method === "editMessageText")?.body.text)).toContain("共 9 部");
+
+            // /checksub & check_subs_now pass suppressSummaryMessage: true and merge counts
+            const runCheckSpy = vi.spyOn(SubscriptionScheduler, "runCheck").mockResolvedValue({
+                total: 9,
+                checked: 5,
+                updated: 1,
+                newEpisodesCount: 2,
+                deferred: 4,
+                organizedCount: 1,
+                finishedCount: 1,
+                alertsCount: 1,
+                details: ["《番剧 2》: 第 02, 03 集"],
+                updates: [
+                    {
+                        subscriptionId: createdIds[1],
+                        officialTitle: "番剧 2",
+                        season: 1,
+                        episodes: [2, 3],
+                        subgroup: "ANi",
+                        organizedNow: true,
+                        pendingCount: 0,
+                        finishedNow: false,
+                    },
+                ],
+                organizedDetails: [],
+                finishedTitles: ["番剧 4"],
+                alertDetails: [{ subscriptionId: createdIds[4], officialTitle: "番剧 5", season: 1, reason: "Timeout" }],
+            });
+            tgCalls = [];
+            await handleMessage(makeMessage("/checksub"), env, "bot.example.com");
+            expect(runCheckSpy).toHaveBeenCalledWith(env, 12345678, { suppressSummaryMessage: true });
+            const checkMsg = tgCalls.filter((c) => c.method === "sendMessage").at(-1);
+            expect(String(checkMsg?.body.text)).toContain("顺延 4 部");
+            expect(String(checkMsg?.body.text)).toContain("补整理完成");
+            expect(String(checkMsg?.body.text)).toContain("自动完结");
+            expect(String(checkMsg?.body.text)).toContain("4 小时");
+        });
+
+        it("supports /summary, /report, sub_sum, and /subedit with validation and season disambiguation", async () => {
+            const env = createEnv();
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+
+            const s1 = await subSvc.addSubscription({
+                animeName: "SPY x FAMILY",
+                officialTitle: "间谍过家家",
+                subgroup: "LoliHouse",
+                season: 1,
+                targetCid: "cid-1",
+                targetPath: "/Anime/SPY/Season 1/",
+                downloadedEpisodes: [1, 2],
+                source: "auto",
+                status: "active",
+            });
+            const s2 = await subSvc.addSubscription({
+                animeName: "SPY x FAMILY",
+                officialTitle: "间谍过家家",
+                subgroup: "喵萌奶茶屋",
+                season: 2,
+                targetCid: "cid-2",
+                targetPath: "/Anime/SPY/Season 2/",
+                downloadedEpisodes: [1],
+                source: "auto",
+                status: "active",
+            });
+
+            // /summary & /report & sub_sum
+            await handleMessage(makeMessage("/summary"), env, "bot.example.com");
+            const sumMsg = tgCalls.find((c) => c.method === "sendMessage");
+            expect(sumMsg?.body.parse_mode).toBe("HTML");
+            expect(String(sumMsg?.body.text)).toContain("追更总览");
+            const sumCbs = collectCallbacks(sumMsg?.body.reply_markup?.inline_keyboard);
+            expect(sumCbs).toContain("list_subs");
+            expect(sumCbs).toContain("check_subs_now");
+
+            tgCalls = [];
+            await handleMessage(makeMessage("/report"), env, "bot.example.com");
+            expect(String(tgCalls[0]?.body.text)).toContain("追更总览");
+
+            tgCalls = [];
+            await handleCallback(makeCallback("sub_sum"), env, "bot.example.com");
+            expect(String(tgCalls.find((c) => c.method === "sendMessage")?.body.text)).toContain("追更总览");
+
+            // /subedit empty usage
+            tgCalls = [];
+            await handleMessage(makeMessage("/subedit"), env, "bot.example.com");
+            expect(String(tgCalls[0]?.body.text)).toContain("group=auto");
+
+            // /subedit validation errors
+            for (const badCmd of [
+                "/subedit 间谍过家家 quality=8K",
+                "/subedit 间谍过家家 lang=JP",
+                "/subedit 间谍过家家 offset=-1",
+                "/subedit 间谍过家家 start=0",
+                "/subedit 间谍过家家 unknown=1",
+            ]) {
+                tgCalls = [];
+                await handleMessage(makeMessage(badCmd), env, "bot.example.com");
+                expect(String(tgCalls[0]?.body.text)).toContain("❌");
+            }
+
+            // /subedit valid patch targeting season=2 only + group=auto unlock
+            tgCalls = [];
+            await handleMessage(
+                makeMessage('/subedit "SPY x FAMILY" group=auto quality=1080p lang=简日 offset=12 start=2 season=2'),
+                env,
+                "bot.example.com"
+            );
+            const updatedS1 = await subSvc.getSubscription(s1.id);
+            const updatedS2 = await subSvc.getSubscription(s2.id);
+            expect(updatedS1?.subgroup).toBe("LoliHouse");
+            expect(updatedS1?.episodeOffset).toBe(0);
+            expect(updatedS2?.subgroup).toBeUndefined();
+            expect(updatedS2?.preferredQuality).toBe("1080p");
+            expect(updatedS2?.preferredLang).toBe("CHS_JP");
+            expect(updatedS2?.episodeOffset).toBe(12);
+            expect(updatedS2?.startEpisode).toBe(2);
+            expect(String(tgCalls[0]?.body.text)).toContain("Season 2");
+        });
+
+        it("enforces <= 64 UTF-8 bytes across all new renderers with long CJK + emoji IDs and round-trips compacted callbacks", async () => {
+            const env = createEnv();
+            const storage = new StorageService(env.CONFIG_KV);
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+
+            const longSub = await subSvc.addSubscription({
+                animeName: "超长标题🎬🔥",
+                officialTitle: "关于我转生变成史莱姆这档事第三季超长副标题🎬🔥",
+                subgroup: "超长中文联合字幕组发布名称_VeryLong",
+                season: 3,
+                targetCid: "cid-long",
+                targetPath: "/Anime/Long/",
+                downloadedEpisodes: [1],
+                source: "auto",
+                status: "active",
+            });
+            // Force an oversized CJK+emoji ID into KV to test compaction round-trip
+            const longId = `sub_超长中文测试🎬🔥_${"啊".repeat(20)}`;
+            const storedRaw = await env.CONFIG_KV.get("anime_subscriptions");
+            const parsed = JSON.parse(storedRaw!);
+            parsed.subscriptions[0].id = longId;
+            await env.CONFIG_KV.put("anime_subscriptions", JSON.stringify(parsed));
+
+            const loaded = (await subSvc.getSubscription(longId))!;
+            expect(loaded).not.toBeNull();
+
+            const listKb = await ensureCompactSubscriptionKeyboard(
+                renderSubscriptionList([loaded]).inline_keyboard,
+                storage
+            );
+            const detailKb = await ensureCompactSubscriptionKeyboard(
+                renderSubscriptionDetail(loaded).inline_keyboard,
+                storage
+            );
+            const editorRendered = await renderSubscriptionEditor(loaded, storage);
+            const wizardRendered = renderSubWizardCard("a_12345678_abcd", {
+                query: "超长标题🎬🔥",
+                candidates: [
+                    {
+                        subjectId: 1,
+                        name: "長いタイトル🔥",
+                        nameCn: "超长中文标题🎬🔥",
+                        officialTitle: "超长中文标题🎬🔥",
+                        season: 1,
+                    },
+                    {
+                        subjectId: 2,
+                        name: "長いタイトル2🔥",
+                        nameCn: "超长中文标题2🎬🔥",
+                        officialTitle: "超长中文标题2🎬🔥",
+                        season: 2,
+                    },
+                ],
+                selectedCandidateIdx: 0,
+                clusters: [
+                    {
+                        clusterId: "c0",
+                        groupName: "超长中文联合字幕组🎬🔥",
+                        quality: "1080p",
+                        lang: "简日双语",
+                        isBatch: false,
+                        episodeCount: 1,
+                        totalSizeFormatted: "500 MB",
+                        releases: [],
+                    },
+                ],
+                createdAt: Date.now(),
+            });
+
+            const allCbs = [
+                ...collectCallbacks(listKb),
+                ...collectCallbacks(detailKb),
+                ...collectCallbacks(editorRendered.inline_keyboard),
+                ...collectCallbacks(wizardRendered.inline_keyboard),
+            ];
+            for (const cb of allCbs) {
+                expect(getUtf8ByteLength(cb)).toBeLessThanOrEqual(64);
+            }
+
+            // Round-trip compacted sd_a:, se_a:, st_a:, su_a:
+            const sdA = collectCallbacks(listKb).find((c) => c.startsWith("sd_a:"));
+            const seA = collectCallbacks(detailKb).find((c) => c.startsWith("se_a:"));
+            const stA = collectCallbacks(detailKb).find((c) => c.startsWith("st_a:"));
+            const suA = collectCallbacks(detailKb).find((c) => c.startsWith("su_a:"));
+            expect(sdA).toBeDefined();
+            expect(seA).toBeDefined();
+            expect(stA).toBeDefined();
+            expect(suA).toBeDefined();
+
+            tgCalls = [];
+            await handleCallback(makeCallback(sdA!), env, "bot.example.com");
+            expect(String(tgCalls.find((c) => c.method === "editMessageText")?.body.text)).toContain("史莱姆");
+
+            tgCalls = [];
+            await handleCallback(makeCallback(seA!), env, "bot.example.com");
+            expect(String(tgCalls.find((c) => c.method === "editMessageText")?.body.text)).toContain("编辑订阅偏好");
+
+            tgCalls = [];
+            await handleCallback(makeCallback(stA!), env, "bot.example.com");
+            expect((await subSvc.getSubscription(longId))?.status).toBe("paused");
+
+            tgCalls = [];
+            await handleCallback(makeCallback(suA!), env, "bot.example.com");
+            expect(await subSvc.getSubscription(longId)).toBeNull();
+            expect(longSub.id).toBeTruthy();
+        });
+
+        it("preserves existing downloadedEpisodes and applies episodeOffset on re-subscribe across all 4 entry points", async () => {
+            const env = createEnv();
+            const storage = new StorageService(env.CONFIG_KV);
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+            await storage.saveUserConfig({
+                cookie: "UID=ok",
+                anime_root_cid: "100",
+                anime_root_path: "/Anime",
+                updated_at: new Date().toISOString(),
+            });
+
+            await subSvc.addSubscription({
+                animeName: "OffsetShow",
+                officialTitle: "偏移番剧",
+                subgroup: "LoliHouse",
+                season: 2,
+                targetCid: "cid-offset-2",
+                targetPath: "/Anime/偏移番剧/Season 2/",
+                downloadedEpisodes: [1, 2, 3],
+                episodeOffset: 12,
+                source: "mikan",
+                status: "active",
+            });
+
+            vi.spyOn(U115Client.prototype, "ensureAnimeDir").mockResolvedValue("cid-offset-2");
+            const scanSpy = vi.spyOn(U115Client.prototype, "scanSeasonEpisodes").mockResolvedValue([4]);
+
+            // 1) sub_q: with pushedEpisodes=[5]
+            const subQActionId = await storage.saveActionSession({
+                cid: "cid-offset-2",
+                animeName: "OffsetShow",
+                officialTitle: "偏移番剧",
+                season: 2,
+                subgroup: "ANi",
+                pushedEpisodes: [5],
+            });
+            await handleCallback(makeCallback(`sub_q:${subQActionId}`), env, "bot.example.com");
+            expect(scanSpy).toHaveBeenLastCalledWith("cid-offset-2", 12);
+            expect((await subSvc.getSubscription("偏移番剧", 2))?.downloadedEpisodes).toEqual([1, 2, 3, 4, 5]);
+
+            // 2) sub_cls: with subset scan [6]
+            scanSpy.mockResolvedValueOnce([6]);
+            const session = await SearchSessionService.saveSession(env.CONFIG_KV, {
+                animeName: "OffsetShow",
+                officialTitle: "偏移番剧",
+                season: 2,
+                clusters: [
+                    {
+                        clusterId: "c0",
+                        groupName: "ANi",
+                        quality: "1080p",
+                        lang: "简日双语",
+                        isBatch: false,
+                        episodeCount: 1,
+                        totalSizeFormatted: "500 MB",
+                        releases: [makeRelease({ group: "ANi", episodes: [6] })],
+                    },
+                ],
+            });
+            await handleCallback(makeCallback(`sub_cls:${session.sessionId}:c0`), env, "bot.example.com");
+            expect(scanSpy).toHaveBeenLastCalledWith("cid-offset-2", 12);
+            expect((await subSvc.getSubscription("偏移番剧", 2))?.downloadedEpisodes).toEqual([1, 2, 3, 4, 5, 6]);
+
+            // 3) sw_a: wizard confirm with subset scan [7]
+            scanSpy.mockResolvedValueOnce([7]);
+            const wizId = await storage.saveActionSession({
+                query: "OffsetShow",
+                candidates: [
+                    {
+                        subjectId: 999,
+                        name: "OffsetShow",
+                        nameCn: "偏移番剧",
+                        officialTitle: "偏移番剧",
+                        season: 2,
+                    },
+                ],
+                selectedCandidateIdx: 0,
+                clusters: [],
+                createdAt: Date.now(),
+            });
+            await handleCallback(makeCallback(`sw_a:${wizId}`), env, "bot.example.com");
+            expect(scanSpy).toHaveBeenLastCalledWith("cid-offset-2", 12);
+            expect((await subSvc.getSubscription("偏移番剧", 2))?.downloadedEpisodes).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+            // 4) /sub fast-subscribe with subset scan [8]
+            vi.spyOn(BangumiService, "searchAnimeCandidates").mockResolvedValueOnce([
+                {
+                    subjectId: 999,
+                    name: "OffsetShow",
+                    nameCn: "偏移番剧",
+                    officialTitle: "偏移番剧",
+                    season: 2,
+                },
+            ]);
+            scanSpy.mockResolvedValueOnce([8]);
+            await handleMessage(makeMessage("/sub 偏移番剧 喵萌奶茶屋"), env, "bot.example.com");
+            expect(scanSpy).toHaveBeenLastCalledWith("cid-offset-2", 12);
+            expect((await subSvc.getSubscription("偏移番剧", 2))?.downloadedEpisodes).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+        });
+
+        it("avoids contradictory completion messages when 115 cookie is missing or expired in sc:, check_subs_now, and /checksub", async () => {
+            const env = createEnv();
+            const storage = new StorageService(env.CONFIG_KV);
+            const subSvc = new SubscriptionService(env.CONFIG_KV);
+            const sub = await subSvc.addSubscription({
+                animeName: "GuardShow",
+                officialTitle: "门禁番剧",
+                season: 1,
+                targetCid: "cid-guard",
+                targetPath: "/Anime/GuardShow/Season 1/",
+                downloadedEpisodes: [],
+                source: "auto",
+                status: "active",
+            });
+
+            // A) Missing cookie -> alerts/prompts login without calling runCheck
+            const runCheckSpy = vi.spyOn(SubscriptionScheduler, "runCheck");
+
+            tgCalls = [];
+            await handleCallback(makeCallback(`sc:${sub.id}`), env, "bot.example.com");
+            expect(runCheckSpy).not.toHaveBeenCalled();
+            expect(tgCalls.find((c) => c.method === "answerCallbackQuery")?.body.show_alert).toBe(true);
+            expect(tgCalls.some((c) => c.method === "sendMessage")).toBe(false);
+
+            tgCalls = [];
+            await handleCallback(makeCallback("check_subs_now"), env, "bot.example.com");
+            expect(runCheckSpy).not.toHaveBeenCalled();
+            expect(tgCalls.find((c) => c.method === "answerCallbackQuery")?.body.show_alert).toBe(true);
+            expect(tgCalls.some((c) => c.method === "sendMessage")).toBe(false);
+
+            tgCalls = [];
+            await handleMessage(makeMessage("/checksub"), env, "bot.example.com");
+            expect(runCheckSpy).not.toHaveBeenCalled();
+            expect(String(tgCalls[0]?.body.text)).toContain("/login");
+
+            // B) Cookie exists but expired -> runCheck returns total: 0 while subs exist => no contradictory summary
+            await storage.saveUserConfig({
+                cookie: "UID=expired",
+                updated_at: new Date().toISOString(),
+            });
+            runCheckSpy.mockResolvedValue({
+                total: 0,
+                checked: 0,
+                updated: 0,
+                newEpisodesCount: 0,
+                details: [],
+            });
+
+            tgCalls = [];
+            await handleCallback(makeCallback(`sc:${sub.id}`), env, "bot.example.com");
+            expect(tgCalls.some((c) => String(c.body.text || "").includes("暂无新剧集"))).toBe(false);
+            expect(tgCalls.some((c) => c.method === "editMessageText")).toBe(false);
+
+            tgCalls = [];
+            await handleCallback(makeCallback("check_subs_now"), env, "bot.example.com");
+            expect(tgCalls.some((c) => String(c.body.text || "").includes("追更巡检完成"))).toBe(false);
+
+            tgCalls = [];
+            await handleMessage(makeMessage("/checksub"), env, "bot.example.com");
+            expect(tgCalls.some((c) => String(c.body.text || "").includes("追更巡检完成"))).toBe(false);
         });
     });
 });

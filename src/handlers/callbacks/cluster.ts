@@ -1,10 +1,12 @@
-import { Env } from "../../types";
+import { Env, LangPreference, QualityPreference } from "../../types";
 import { StorageService } from "../../services/storage";
-import { SubscriptionService } from "../../services/subscription";
+import { computeWeekdayFromDate, SubscriptionService } from "../../services/subscription";
 import { escapeHtml, TelegramService } from "../../services/telegram";
 import { U115Client } from "../../services/u115";
 import { SearchSessionService } from "../../services/searchSession";
+import { detectSubtitleLangTag, normalizeQuality } from "../../utils/parser";
 import { renderClusterSelectionCard, renderEpisodePicker } from "../card";
+import { ensureCompactSubscriptionKeyboard, syncSubscriptionEpisodesOnAdd } from "./subscription";
 import {
   analyzeOfflinePushResult,
   DeleteActionPayload,
@@ -59,6 +61,19 @@ export async function handleSelClsCallback(
 
   if (analysis.overallOk) {
     if (chatId && messageId) {
+      const pushedEpisodes = Array.from(
+        new Set(
+          cluster.releases
+            .flatMap((r) => r.episodes)
+            .filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0)
+        )
+      ).sort((a, b) => a - b);
+      const normQuality = normalizeQuality(cluster.quality);
+      const preferredQuality: QualityPreference = normQuality === "other" ? "any" : normQuality;
+      const preferredLang: LangPreference =
+        cluster.releases[0]?.langTag ??
+        detectSubtitleLangTag(cluster.releases[0]?.rawTitle || "", cluster.lang);
+
       const subActionId = await storage.saveActionSession<SubQuickActionPayload>({
         cid: targetCid,
         animeName: session.animeName,
@@ -67,6 +82,11 @@ export async function handleSelClsCallback(
         subgroup: cluster.groupName,
         season: session.season,
         totalEps: session.totalEps,
+        subjectId: session.subjectId,
+        airDate: session.airDate,
+        preferredQuality,
+        preferredLang,
+        pushedEpisodes,
       });
 
       const delActionId = await storage.saveActionSession<DeleteActionPayload>({
@@ -304,11 +324,11 @@ export async function handleSubClsCallback(
   }
 
   const config = await storage.getUserConfig();
+  const client = config?.cookie ? new U115Client(config.cookie) : null;
   let targetCid = "";
-  if (config?.cookie) {
+  if (client) {
     try {
-      const client = new U115Client(config.cookie);
-      const rootCid = config.anime_root_cid || "0";
+      const rootCid = config?.anime_root_cid || "0";
       targetCid = await client.ensureAnimeDir(session.officialTitle, session.season, rootCid);
     } catch (err) {
       console.warn("[sub_cls] Failed to resolve targetCid via ensureAnimeDir:", err);
@@ -316,12 +336,27 @@ export async function handleSubClsCallback(
     }
   }
 
+  const { downloadedEpisodes } = await syncSubscriptionEpisodesOnAdd(
+    subService,
+    client,
+    session.officialTitle,
+    session.season,
+    targetCid,
+    []
+  );
+  const airWeekday = computeWeekdayFromDate(session.airDate);
+  const normQuality = normalizeQuality(cluster.quality);
+  const preferredQuality: QualityPreference = normQuality === "other" ? "any" : normQuality;
+  const preferredLang: LangPreference =
+    cluster.releases[0]?.langTag ??
+    detectSubtitleLangTag(cluster.releases[0]?.rawTitle || "", cluster.lang);
+
   const rootPath = config?.anime_root_path || "";
   const targetPath = rootPath
     ? `${rootPath}/${session.officialTitle}/Season ${session.season}/`
     : `/${session.officialTitle}/Season ${session.season}/`;
 
-  await subService.addSubscription({
+  const saved = await subService.addSubscription({
     animeName: session.animeName,
     officialTitle: session.officialTitle,
     japaneseName: session.originalTitle || undefined,
@@ -329,22 +364,39 @@ export async function handleSubClsCallback(
     season: session.season,
     targetCid,
     targetPath,
-    downloadedEpisodes: [],
+    downloadedEpisodes,
     totalEps: session.totalEps,
+    subjectId: session.subjectId,
+    airDate: session.airDate,
+    airWeekday,
+    preferredQuality,
+    preferredLang,
     source: config?.preferred_source || "auto",
     status: "active",
   });
 
   await tg.answerCallbackQuery(callbackId, `🎉 已成功订阅【${cluster.groupName}】！`);
   if (chatId) {
+    const syncNote =
+      downloadedEpisodes.length > 0
+        ? `📦 <b>已同步进度</b>：检测到 ${downloadedEpisodes.length} 集\n`
+        : "";
+    const inline_keyboard = await ensureCompactSubscriptionKeyboard(
+      [[{ text: "🔍 查看详情", callback_data: `sd:${saved.id}` }]],
+      storage
+    );
     await tg.sendMessage(
       chatId,
       `🔔 <b>《${escapeHtml(session.officialTitle)}》已开启追更！</b>\n\n` +
         `🏷️ <b>锁定字幕组</b>：${escapeHtml(cluster.groupName)}\n` +
         `📺 <b>画质</b>：${escapeHtml(cluster.quality)}\n` +
+        `${syncNote}` +
         `📁 <b>保存目录</b>：<code>${escapeHtml(targetPath)}</code>\n\n` +
-        `系统每 12 小时会自动在云端巡检并下载该字幕组发布的最新单集！`,
-      { parse_mode: "HTML" }
+        `系统每 4 小时会自动在云端巡检并下载该字幕组发布的最新单集！`,
+      {
+        parse_mode: "HTML",
+        reply_markup: { inline_keyboard },
+      }
     );
   }
 }

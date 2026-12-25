@@ -1,3 +1,4 @@
+import { LangPreference, QualityPreference } from "../../types";
 import { escapeHtml, TelegramService } from "../../services/telegram";
 import { StorageService } from "../../services/storage";
 import { U115Client } from "../../services/u115";
@@ -5,6 +6,7 @@ import { BangumiService } from "../../services/bangumi";
 import { ReleaseClusterService } from "../../services/cluster";
 import { SearchSessionService } from "../../services/searchSession";
 import { searchAnimeResources } from "../../services/aggregator";
+import { detectSubtitleLangTag, normalizeQuality } from "../../utils/parser";
 import { renderClusterSelectionCard } from "../card";
 import {
   analyzeOfflinePushResult,
@@ -37,6 +39,8 @@ export async function handleSearchCommand(
   let originalTitle = "";
   let season = 1;
   let isMultiSeason = false;
+  let subjectId: number | undefined;
+  let airDate: string | undefined;
   let year: string | undefined;
   let totalEps: number | undefined;
   let score: number | undefined;
@@ -48,6 +52,8 @@ export async function handleSearchCommand(
       originalTitle = meta.name;
       season = meta.season;
       isMultiSeason = Boolean(meta.isMultiSeason);
+      subjectId = meta.subjectId;
+      airDate = meta.airDate || undefined;
       year = meta.year;
       totalEps = meta.totalEps;
       score = meta.score;
@@ -86,6 +92,8 @@ export async function handleSearchCommand(
     originalTitle,
     season,
     isMultiSeason,
+    subjectId,
+    airDate,
     year,
     totalEps,
     score,
@@ -123,6 +131,8 @@ export async function handleDownloadCommand(
   let originalTitle = "";
   let realSeason = 1;
   let isMultiSeason = false;
+  let subjectId: number | undefined;
+  let airDate: string | undefined;
   let year: string | undefined;
   let totalEps: number | undefined;
   let score: number | undefined;
@@ -135,6 +145,8 @@ export async function handleDownloadCommand(
       originalTitle = bgmMeta.name;
       realSeason = bgmMeta.season;
       isMultiSeason = Boolean(bgmMeta.isMultiSeason);
+      subjectId = bgmMeta.subjectId;
+      airDate = bgmMeta.airDate || undefined;
       year = bgmMeta.year;
       totalEps = bgmMeta.totalEps;
       score = bgmMeta.score;
@@ -177,6 +189,8 @@ export async function handleDownloadCommand(
         originalTitle,
         season: realSeason,
         isMultiSeason,
+        subjectId,
+        airDate,
         year,
         totalEps,
         score,
@@ -230,6 +244,21 @@ export async function handleDownloadCommand(
       ? `${rootPath}/${officialName}/Season ${realSeason}/`
       : `/${officialName}/Season ${realSeason}/`;
 
+    const pushedEpisodes = Array.from(
+      new Set(
+        results
+          .flatMap((r) => r.episodes)
+          .filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0)
+      )
+    ).sort((a, b) => a - b);
+    const qualities = new Set(results.map((r) => normalizeQuality(r.quality)));
+    const singleQuality = qualities.size === 1 ? Array.from(qualities)[0] : "other";
+    const preferredQuality: QualityPreference = singleQuality === "other" ? "any" : singleQuality;
+    const langTags = new Set(
+      results.map((r) => r.langTag ?? detectSubtitleLangTag(r.rawTitle, r.lang))
+    );
+    const preferredLang: LangPreference = langTags.size === 1 ? Array.from(langTags)[0] : "any";
+
     const subActionId = await storage.saveActionSession<SubQuickActionPayload>({
       cid: targetCid,
       animeName: name,
@@ -238,6 +267,11 @@ export async function handleDownloadCommand(
       subgroup: group || undefined,
       season: realSeason,
       totalEps,
+      subjectId,
+      airDate,
+      preferredQuality,
+      preferredLang,
+      pushedEpisodes,
     });
 
     const delActionId = await storage.saveActionSession<DeleteActionPayload>({

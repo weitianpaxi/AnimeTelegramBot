@@ -32,6 +32,8 @@ import {
   handleUnsubCommand,
   handleSubsCommand,
   handleCheckSubCommand,
+  handleSummaryCommand,
+  handleSubEditCommand,
 } from "./messages/subscription";
 
 import {
@@ -57,6 +59,8 @@ export {
   handleUnsubCommand,
   handleSubsCommand,
   handleCheckSubCommand,
+  handleSummaryCommand,
+  handleSubEditCommand,
   handleSetPathCommand,
   handleOrganizeCommand,
   handleDeleteCommand,
@@ -452,6 +456,27 @@ export async function handleMessage(
       case "/subs":
       case "/sublist":
         await handleSubsCommand(tg, subService, chatId, storage);
+        return;
+
+      case "/summary":
+      case "/subsummary":
+      case "/report":
+        await handleSummaryCommand(tg, subService, storage, chatId);
+        return;
+
+      case "/subedit":
+        if (!args) {
+          await tg.sendMessage(
+            chatId,
+            "💡 请输入作品名和待修改参数，例如：\n" +
+              "• <code>/subedit 葬送的芙莉莲 group=喵萌奶茶屋</code>\n" +
+              "• <code>/subedit \"SPY x FAMILY\" group=auto quality=1080p lang=CHS_JP offset=0 start=1</code>\n" +
+              "• 解锁字幕组：<code>group=auto</code>，多季消歧可加 <code>season=2</code>",
+            { parse_mode: "HTML" }
+          );
+          return;
+        }
+        await handleSubEditCommand(tg, subService, storage, chatId, args);
         return;
 
       case "/checksub":
