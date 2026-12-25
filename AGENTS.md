@@ -72,49 +72,50 @@ src/
 │   ├── stream.ts           # 本地播放器拉起落地页 (自适应 UA/XSS 防护) 与签名 M3U8/TS 反向代理
 │   ├── callbacks/          # 专注回调子模块 (按业务领域拆分)
 │   │   ├── browser.ts      # 目录树浏览、点选与快速创建「磁力下载」目录
-│   │   ├── cluster.ts      # 多版本选卡、选集菜单、单集下载与订阅回跳
+│   │   ├── cluster.ts      # 多版本选卡、选集菜单、单集下载与订阅回跳（透传画质/语言/Bangumi 元数据与已推送集数）
 │   │   ├── login.ts        # 115 扫码状态轮询与凭证绑定 (保留已有 UserConfig 字段)
 │   │   ├── magnet.ts       # 磁力离线进度实时刷新与任务撤销
 │   │   ├── organize.ts     # 媒体库整理与番剧删除确认操作
 │   │   ├── settings.ts     # 数据源偏好切换
-│   │   └── subscription.ts # 追更订阅列表展示、暂停/恢复、取消与快速订阅
+│   │   └── subscription.ts # 追更分页看板与状态筛选、详情页、偏好编辑、单条巡检/整理/同步、智能选番向导与快速订阅
 │   └── messages/           # 专注指令子模块 (按业务领域拆分)
 │       ├── anime.ts        # /search, /dl 动漫检索与下载
 │       ├── magnet.ts       # 磁力直接发送处理、受预算限制短轮询、/setmagnet, /checkmag
 │       ├── organize.ts     # /organize, /delete, /setpath 媒体库管理
-│       ├── subscription.ts # /sub, /unsub, /subs, /checksub 追更订阅管理
-│       └── system.ts       # /start, /help, /login, /status, /setdomain, /source
+│       ├── subscription.ts # /sub (智能向导), /subedit, /unsub, /subs, /summary, /checksub 追更订阅管理
+│       └── system.ts       # /start, /help, /login, /status (含追番总结入口), /setdomain, /source
 ├── services/
 │   ├── aggregator.ts       # 智能多源聚合搜索服务 (Mikan + DMHY 并发聚合与日语原名检索)
-│   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据与前传图谱季度推导服务
-│   ├── cluster.ts          # 资源多版本智能聚类与评分引擎 (画质/语言/字幕组)
+│   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据、多候选检索 (searchAnimeCandidates)、前传图谱季度推导与单集播出日期 KV 缓存 (getEpisodes)
+│   ├── cluster.ts          # 资源多版本智能聚类与评分引擎 (画质/语言标签/字幕组锁定与粘性 lastSubgroup)
 │   ├── dmhy.ts             # 动漫花园 (DMHY) RSS 解析器与去重
-│   ├── scheduler.ts        # 12 小时 Cron 定时追更调度器 (0 4,16 * * *，UTC 04:00 & 16:00 / 北京时间 12:00 & 24:00)
+│   ├── scheduler.ts        # 4 小时 Cron 定时追更调度器 (0 */4 * * *，北京时间 00/04/08/12/16/20 点；runScheduled 于 20:00 发日报、周日 20:00 发完整周报；含延迟整理闭环、失败防抖告警与集数偏移)
 │   ├── searchSession.ts    # 临时搜索会话 KV 服务 (规避 64 字节 callback_data 限制)
-│   ├── storage.ts          # 用户配置 (115 Cookie 依赖 KV 静态加密保护)、登录会话、待处理磁链与短 ID 动作会话服务
-│   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD、季度消歧与状态机)
+│   ├── storage.ts          # 用户配置 (115 Cookie 依赖 KV 静态加密保护)、登录会话、待处理磁链与短 ID 动作会话服务 (含选番向导与紧凑按钮会话)
+│   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD、历史字段归一化、季度消歧、状态机、活动事件日志与日报/周报状态持久化)
+│   ├── subscriptionDigest.ts # 追更缺集诊断、上海时区日期/周次工具与巡检汇总/日报/周报/手动总结 HTML 渲染器
 │   ├── telegram.ts         # Telegram Bot API 交互封装 (含 escapeHtml 与实体解析失败降级重试)
-│   ├── u115.ts             # 115 网盘门面客户端 (Facade，对外保持向后兼容)
+│   ├── u115.ts             # 115 网盘门面客户端 (Facade，对外保持向后兼容，暴露 scanSeasonEpisodes)
 │   ├── u115/               # 115 核心功能模块化拆分
 │   │   ├── auth.ts         # 扫码登录全流程与用户信息接口
 │   │   ├── fs.ts           # 目录树创建、分页列举、严格列举 (listFilesStrict) 与路径解析
 │   │   ├── offline.ts      # 离线任务提交、分页查询、删除与视频文件精确定位
-│   │   ├── organize.ts     # 媒体库规范重命名、递归展平、广告杂鱼清理、番剧彻底清理
+│   │   ├── organize.ts     # 媒体库规范重命名 (支持 episodeOffset)、递归展平、广告杂鱼清理、进度扫描 (scanSeasonEpisodes) 与番剧彻底清理
 │   │   └── stream.ts       # 原画直链 (Chrome downurl) 与 HLS M3U8 解析
 │   └── providers/
 │       └── mikan.ts        # 蜜柑计划 (Mikan) 结构化 XML RSS 解析器与 Base32 磁链转换
 ├── types/
 │   ├── 115.ts              # 115 API 请求与响应类型
-│   ├── anime.ts            # 动漫资源、发布项、Bangumi 元数据类型
+│   ├── anime.ts            # 动漫资源、发布项、字幕语言标签与 Bangumi 候选/单集类型
 │   ├── cluster.ts          # 聚类卡片与搜索会话类型定义
 │   ├── index.ts            # 全局类型汇总结构与 Worker 环境接口 (Env)
-│   ├── subscription.ts     # 追更订阅数据模型与巡检结果类型
+│   ├── subscription.ts     # 追更订阅模型、偏好、待整理队列、活动事件日志与日报/周报状态类型
 │   └── telegram.ts         # Telegram Update, Message, CallbackQuery 类型
 ├── utils/
 │   ├── crypto115.ts        # 115 API 加密与解密工具 (UTF-8 安全编解码)
-│   ├── parser.ts           # 标题正则解析器、Base32 转 Hex 转换器、发布项去重与容量格式化
+│   ├── parser.ts           # 标题正则解析器、langTag 字幕语言检测 (CHS_JP/CHS_CHT/CHS/CHT)、画质/版本规范化、Base32 转 Hex 转换器、发布项去重与容量格式化
 │   └── security.ts         # HMAC-SHA256 安全签名、TS Token 与恒定时间校验 (timingSafeEqual)
-└── index.ts                # Cloudflare Worker 纯净主入口 (HTTP 路由、管理鉴权、Webhook Secret 与 scheduled Cron)
+└── index.ts                # Cloudflare Worker 纯净主入口 (HTTP 路由、管理鉴权、Webhook Secret 与 4 小时 scheduled Cron 调度 runScheduled)
 ```
 
 ---
@@ -128,10 +129,12 @@ src/
 | `/checkmag` 或 `/tasks` | `handleCheckMagCommand` (`messages/magnet.ts`) | 检查活跃 115 离线下载任务进度，并为已完成视频生成播放按钮 |
 | `/search <作品名>` | `handleSearchCommand` (`messages/anime.ts`) | 搜索动漫，聚类出所有字幕组/画质版本并弹出交互卡片 |
 | `/dl <作品名> [字幕组]` | `handleDownloadCommand` (`messages/anime.ts`) | 若指定字幕组直接推送；若未指定且多版本则弹出选卡 |
-| `/sub <作品名> [字幕组]` | `handleSubCommand` (`messages/subscription.ts`) | 订阅指定番剧，加入 12 小时云端自动增量追更队列（无参数时提示用法） |
+| `/sub <作品名> [字幕组]` | `handleSubCommand` (`messages/subscription.ts`) | 智能选番向导（多候选切换、选版本与 115 目录/已推送双源进度同步），加入 4 小时云端自动增量追更队列（无参数时提示用法） |
+| `/subedit <作品名> key=value ...` | `handleSubEditCommand` (`messages/subscription.ts`) | 修改订阅偏好（`group`/`quality`/`lang`/`offset`/`start`，支持 `group=auto` 解锁与 `season=N` 消歧，支持引号或 `|` 分隔多词片名） |
 | `/unsub <作品名>` | `handleUnsubCommand` (`messages/subscription.ts`) | 取消指定番剧的自动追更订阅 |
-| `/subs` 或 `/sublist` | `handleSubsCommand` (`messages/subscription.ts`) | 查看当前所有追更订阅、更新进度与操作按钮（暂停/恢复/取消） |
-| `/checksub` 或 `/check` | `handleCheckSubCommand` (`messages/subscription.ts`) | 立即手动触发一次全量追更巡检，不等待定时 Cron |
+| `/subs` 或 `/sublist` | `handleSubsCommand` (`messages/subscription.ts`) | 分页追更看板（状态筛选、详情页、偏好编辑器、单条巡检/整理/同步、暂停/恢复/取消） |
+| `/summary`（别名 `/subsummary`、`/report`） | `handleSummaryCommand` (`messages/subscription.ts`) | 查看追更总览、缺集诊断与近 7 天动态总结 |
+| `/checksub` 或 `/check` | `handleCheckSubCommand` (`messages/subscription.ts`) | 立即手动触发一次全量追更巡检并合并输出汇总，不等待定时 Cron |
 | `/organize <作品名> [季度]` | `handleOrganizeCommand` (`messages/organize.ts`) | 手动整理指定番剧：递归展平子目录、删空目录与杂鱼文件并规范重命名 |
 | `/delete <作品名>` | `handleDeleteCommand` (`messages/organize.ts`) | 将该番剧文件夹移至 115 回收站，清理关联离线任务并移除对应订阅 |
 | `/setpath [路径]` | `handleSetPathCommand` (`messages/organize.ts`) | 交互式按钮浏览目录或输入路径设置动漫番剧保存根目录 |
@@ -139,7 +142,7 @@ src/
 | `/setdomain [域名]` | `handleSetDomainCommand` (`messages/system.ts`) | 设置或重置用于生成播放直链的自定义域名 |
 | `/setwebhook [url]` | `message.ts` / `index.ts` | Bot 内指令或受 `TG_BOT_TOKEN` 保护的 HTTP `/setwebhook` 端点，默认绑定 `https://<host>/webhook` 并附带 `TG_WEBHOOK_SECRET` |
 | `/webhookinfo` | `message.ts` / `index.ts` | 查询当前 Telegram Webhook 状态、最近报错与待处理数 |
-| `/status` | `handleStatusCommand` (`messages/system.ts`) | 查看 115 账号状态、动漫与磁力保存目录、活跃域名、数据源及活跃追更数 |
+| `/status` | `handleStatusCommand` (`messages/system.ts`) | 查看 115 账号状态、动漫与磁力保存目录、活跃域名、数据源及活跃追更数（附带 `📊 追番总结` 快捷按钮） |
 | `/login` | `handleLoginCommand` (`messages/system.ts`) | 获取 115 登录二维码图片，手机扫码并在 App 确认后一键绑定（保留现有配置） |
 | `/help` 或 `/start` | `sendHelpMessage` (`messages/system.ts`) | 查看帮助说明与可用指令列表 |
 | `GET /play`, `/stream`, `/ts` | `handlers/stream.ts` | 播放器 Deep Link 落地页、原画/代理流分发与签名防盗链 HLS 切片代理 |
@@ -151,17 +154,18 @@ src/
 本项目测试套件位于 `test/` 目录，由 **Vitest** 驱动，全部设计为隔离的纯函数或 Mock KV 测试，通过 `npm run typecheck && npm run test` 执行全量验证：
 
 - `test/aggregator.test.ts`: 多源并发聚合搜索 (`auto` / `mikan` / `dmhy`) 与日语原名补充检索。
-- `test/bangumi.test.ts`: Bangumi 元数据解析、启发式与「前传」关联图谱季度推导。
-- `test/cluster.test.ts`: 发布版本聚类、打分排序算法、选卡/选集卡片渲染。
+- `test/bangumi.test.ts`: Bangumi 元数据解析、多候选检索、启发式与「前传」关联图谱季度推导、单集播出日期 KV 缓存与已播出集数计算。
+- `test/cluster.test.ts`: 发布版本聚类、`scoreRelease` 偏好打分与粘性字幕组排序算法、选卡/选集卡片渲染。
+- `test/digest.test.ts`: 上海时区日期/周次工具、缺集诊断与 Bangumi 单集缓存、巡检汇总/日报/周报/手动总结 HTML 渲染与去重。
 - `test/dmhy.test.ts` & `test/mikan.test.ts`: 动漫花园与蜜柑计划 RSS XML 解析、超时参数及全量多版本去重保留。
-- `test/handlers.test.ts`: Fail-Closed ACL、`@bot` 指令与多词片名解析、`<= 64` 字节回调与 KV 动作会话、磁链 `dn` 提取及 HTML 实体安全。
+- `test/handlers.test.ts`: Fail-Closed ACL、`@bot` 指令与多词片名解析、`<= 64` 字节回调与 KV 动作会话压缩、`/sub` 智能向导、`/subs` 看板筛选/详情/编辑/单条操作、`/summary`、`/subedit`、磁链 `dn` 提取及 HTML 实体安全。
 - `test/magnet.test.ts`: 磁链正则提取（任意参数顺序）、Base32 转 Hex SHA1、首次暂存 KV 与专属目录清理。
-- `test/organize.test.ts`: `organizeSeasonDir` 根目录防护、递归展平、`listFilesStrict` 异常中断、多字幕防覆盖及 `deleteAnimeAndTasks` 安全匹配。
-- `test/parser.test.ts`: 标题正则解析、季度/集数/批次边界提取、Base32 转 Hex SHA1 校验、容量格式化与发布项去重。
+- `test/organize.test.ts`: `organizeSeasonDir` 根目录防护与 `episodeOffset` 偏移映射、`scanSeasonEpisodes` 进度扫描、递归展平、`listFilesStrict` 异常中断、多字幕防覆盖及 `deleteAnimeAndTasks` 安全匹配。
+- `test/parser.test.ts`: 标题正则解析、季度/集数/批次边界提取、`langTag` 语言标签检测、Base32 转 Hex SHA1 校验、容量格式化与发布项去重。
 - `test/path.test.ts`: 115 路径多层级拆解、分页列举、`mkdir` 异常抛出与 `sanitizeDriveName`。
-- `test/scheduler.test.ts`: 定时追更调度器的集数 Diff 比对、CID 修复、单集推送结果校验与子请求预算控制。
+- `test/scheduler.test.ts`: 4 小时调度与 `runScheduled`（20:00 日报/周日周报）、`selectEpisodesForSubscription`、延迟整理闭环与自动完结、失败防抖与 48h 超时告警、优先级轮转、单条巡检与子请求预算控制。
 - `test/session.test.ts`: 搜索会话在 KV 中的存取、随机短 ID 生成与异常兜底。
 - `test/storage.test.ts`: 用户配置、`worker_domain` 保护、详细待处理磁链及短 ID 动作会话 KV 存储。
 - `test/stream.test.ts`: Webhook / Admin 鉴权、HMAC Stream/TS Token 恒定时间校验、`/ts` 防盗链、`/play` XSS 防护与 `crypto115` UTF-8 编解码。
-- `test/subscription.test.ts`: 追更订阅的增删改查、季度消歧、进度保留与暂停/恢复状态机。
+- `test/subscription.test.ts`: 追更订阅的增删改查、历史字段归一化、季度消歧、进度保留、暂停/恢复状态机、活动事件日志与日报/周报状态持久化。
 - `test/telegram.test.ts`: `escapeHtml` 转义与 HTTP 400 实体解析失败自动降级纯文本重试。
