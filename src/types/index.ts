@@ -1,6 +1,7 @@
 import { SourceType } from "./anime";
 
 export * from "./115";
+export * from "./agent";
 export * from "./anime";
 export * from "./cluster";
 export * from "./subscription";
@@ -13,6 +14,7 @@ export interface Env {
   WORKER_DOMAIN?: string;
   TG_WEBHOOK_SECRET?: string;
   STREAM_SECRET?: string;
+  MCP_AUTH_TOKEN?: string;
 }
 
 export interface UserConfig {

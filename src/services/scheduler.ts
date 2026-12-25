@@ -344,7 +344,7 @@ export class SubscriptionScheduler {
           (result.organizedCount || 0) > 0 ||
           (result.alertsCount || 0) > 0;
 
-        if (shouldSendWeekly && env.TG_ADMIN_ID) {
+        if (shouldSendWeekly && env.TG_BOT_TOKEN && env.TG_ADMIN_ID) {
           const weeklyText = renderWeeklyDigest({
             now,
             subs: allSubs,
@@ -370,7 +370,7 @@ export class SubscriptionScheduler {
           checkResult: result,
         });
 
-        if (daily.shouldSend && env.TG_ADMIN_ID) {
+        if (daily.shouldSend && env.TG_BOT_TOKEN && env.TG_ADMIN_ID) {
           await tg.sendMessage(env.TG_ADMIN_ID, daily.text, { parse_mode: "HTML" });
         }
 
@@ -427,7 +427,7 @@ export class SubscriptionScheduler {
     const config = await storage.getUserConfig();
     if (!config || !config.cookie) {
       console.warn("[Scheduler] No 115 user config found.");
-      if (targetChatId) {
+      if (env.TG_BOT_TOKEN && targetChatId) {
         await tg.sendMessage(
           targetChatId,
           "⚠️ <b>新番定时追更提示</b>：尚未登录 115 网盘，请先发送 <code>/login</code> 扫码绑定！",
@@ -442,7 +442,7 @@ export class SubscriptionScheduler {
     const userInfo = await client.getUserInfo();
     if (!userInfo) {
       console.warn("[Scheduler] 115 cookie is expired or invalid.");
-      if (targetChatId) {
+      if (env.TG_BOT_TOKEN && targetChatId) {
         await tg.sendMessage(
           targetChatId,
           "⚠️ <b>新番定时追更告警</b>：115 登录凭证已失效，自动追更已暂停，请发送 <code>/login</code> 重新扫码登录！",
@@ -981,7 +981,7 @@ export class SubscriptionScheduler {
     }
 
     // Phase 4: Consolidated Summary Notification
-    if (!options?.suppressSummaryMessage && targetChatId) {
+    if (!options?.suppressSummaryMessage && env.TG_BOT_TOKEN && targetChatId) {
       const summaryText = renderCheckRunSummary(result);
       if (summaryText) {
         estimatedSubrequests += 1;

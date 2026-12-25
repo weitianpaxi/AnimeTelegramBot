@@ -32,6 +32,7 @@ export const API_ENDPOINTS = {
   BANGUMI_SEARCH: "https://api.bgm.tv/v0/search/subjects",
   BANGUMI_SUBJECTS: "https://api.bgm.tv/v0/subjects",
   BANGUMI_EPISODES: "https://api.bgm.tv/v0/episodes",
+  BANGUMI_CALENDAR: "https://api.bgm.tv/calendar",
 
   // Telegram Bot API base
   TELEGRAM_API_BASE: "https://api.telegram.org/bot",
@@ -42,6 +43,9 @@ export const KV_KEYS = {
   SUBSCRIPTIONS: "anime_subscriptions",
   SUB_ACTIVITY_LOG: "sub_activity_log",
   SUB_DIGEST_STATE: "sub_digest_state",
+  AGENT_PROFILE: "agent_taste_profile",
+  BGM_CALENDAR_CACHE: "bgm_calendar_v1",
+  BGM_SUBJECT_PREFIX: "bgm_subj:",
   BGM_EPISODES_PREFIX: "bgm_eps:",
   SUB_WIZARD_PREFIX: "sub_wiz:",
   LOGIN_SESSION_PREFIX: "login_session:",
