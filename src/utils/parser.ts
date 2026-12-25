@@ -1,4 +1,4 @@
-import { AnimeRelease, ParsedTitleInfo } from "../types/anime";
+import { AnimeRelease, ParsedTitleInfo, SubtitleLangTag } from "../types/anime";
 
 /**
  * Formats byte size into human readable string (e.g. 500 MB, 1.4 GB).
@@ -175,6 +175,79 @@ function stripTechnicalAndDateTags(
   return s;
 }
 
+function matchLangTag(text: string): SubtitleLangTag | null {
+  if (!text) return null;
+  if (
+    /简繁|繁简|CHS[\s&_/+~-]*CHT|CHT[\s&_/+~-]*CHS|GB[\s&_/+~-]*BIG5|BIG5[\s&_/+~-]*GB|简繁内封|简繁日|双语内封/i.test(
+      text
+    )
+  ) {
+    return "CHS_CHT";
+  }
+  if (/简日|中日|CHS[\s&_/+~-]*JP|GB[\s&_/+~-]*JP|JPSC/i.test(text)) {
+    return "CHS_JP";
+  }
+  // Check 繁日 / JPTC before generic 双语 so [繁日双语] resolves to CHT
+  if (/繁日|CHT|BIG5|繁体|繁中|HK|TW|JPTC/i.test(text)) {
+    return "CHT";
+  }
+  if (/双语/i.test(text)) {
+    return "CHS_JP";
+  }
+  return null;
+}
+
+/**
+ * Detects fine-grained subtitle language tag from release title (with optional fallback language string).
+ */
+export function detectSubtitleLangTag(rawTitle: string, fallbackLang?: string): SubtitleLangTag {
+  const titleMatch = matchLangTag(rawTitle || "");
+  if (titleMatch) return titleMatch;
+
+  if (/\bCHS\b|简体|简中|\bGB\b/i.test(rawTitle || "")) {
+    return "CHS";
+  }
+
+  const fallbackMatch = matchLangTag(fallbackLang || "");
+  if (fallbackMatch) return fallbackMatch;
+
+  return "CHS";
+}
+
+/**
+ * Formats a SubtitleLangTag or preference string into a concise Chinese label.
+ */
+export function formatLangLabel(langTagOrStr?: string): string {
+  const trimmed = (langTagOrStr || "").trim();
+  if (!trimmed) return "";
+  const upper = trimmed.toUpperCase();
+  if (upper === "CHS_JP") return "简日双语";
+  if (upper === "CHS_CHT") return "简繁内封";
+  if (upper === "CHS") return "简体";
+  if (upper === "CHT") return "繁体";
+  if (upper === "ANY") return "不限";
+  return trimmed;
+}
+
+/**
+ * Normalizes a quality string into canonical buckets.
+ */
+export function normalizeQuality(quality?: string): "4K" | "1080p" | "720p" | "other" {
+  const q = (quality || "").trim();
+  if (/2160p|4k/i.test(q)) return "4K";
+  if (/1080p/i.test(q)) return "1080p";
+  if (/720p/i.test(q)) return "720p";
+  return "other";
+}
+
+/**
+ * Extracts release revision number (e.g. 01v2 -> 2). Defaults to 1.
+ */
+export function extractReleaseVersion(rawTitle: string): number {
+  const match = (rawTitle || "").match(/\d{1,3}v(\d+)/i);
+  return match ? parseInt(match[1], 10) : 1;
+}
+
 /**
  * Parses anime release title to extract subtitle group, quality, language, and episode numbers.
  */
@@ -198,8 +271,9 @@ export function parseTitle(rawTitle: string): ParsedTitleInfo {
     quality = "1080p";
   }
 
-  // Extract Language: CHT vs CHS
-  const lang = /繁日|CHT|BIG5|繁体|繁中|HK|TW/i.test(title) ? "CHT" : "CHS";
+  // Extract Language: langTag (fine-grained) + lang (backward-compatible CHS vs CHT)
+  const langTag = detectSubtitleLangTag(title);
+  const lang = langTag === "CHT" ? "CHT" : "CHS";
 
   let isBatch = false;
   const episodes: number[] = [];
@@ -355,6 +429,7 @@ export function parseTitle(rawTitle: string): ParsedTitleInfo {
     group,
     quality,
     lang,
+    langTag,
     isBatch,
     episodes,
   };

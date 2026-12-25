@@ -161,4 +161,154 @@ describe("ReleaseClusterService", () => {
       "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc"
     );
   });
+
+  it("should score releases using quality, langTag, version, known group, and user preferences", () => {
+    const baseRelease: AnimeRelease = {
+      rawTitle: "[Unknown] Test Anime - 01 [1080p][CHS]",
+      magnet: "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+      group: "Unknown",
+      episodes: [1],
+      isBatch: false,
+      quality: "1080p",
+      lang: "CHS",
+    };
+    const v2Release: AnimeRelease = {
+      ...baseRelease,
+      rawTitle: "[Unknown] Test Anime - 01v2 [1080p][CHS]",
+      magnet: "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+    };
+    const chsJpRelease: AnimeRelease = {
+      ...baseRelease,
+      rawTitle: "[喵萌奶茶屋] Test Anime - 01 [1080p][简日双语]",
+      group: "喵萌奶茶屋",
+      lang: "CHS",
+      langTag: "CHS_JP",
+    };
+    const chsChtRelease: AnimeRelease = {
+      ...baseRelease,
+      rawTitle: "[LoliHouse] Test Anime - 01 [1080p][简繁内封]",
+      group: "LoliHouse",
+      lang: "CHS",
+      langTag: "CHS_CHT",
+    };
+    const cht4kRelease: AnimeRelease = {
+      ...baseRelease,
+      rawTitle: "[Unknown] Test Anime - 01 [2160p][繁日双语]",
+      quality: "2160p",
+      lang: "CHT",
+      langTag: "CHT",
+    };
+    const hd720Release: AnimeRelease = {
+      ...baseRelease,
+      rawTitle: "[Unknown] Test Anime - 01 [720p][CHS]",
+      quality: "720p",
+    };
+
+    // Base scores: 1080p (100) + CHS (40) = 140
+    expect(ReleaseClusterService.scoreRelease(baseRelease)).toBe(140);
+    // v2 bonus: +8
+    expect(ReleaseClusterService.scoreRelease(v2Release)).toBe(148);
+    expect(ReleaseClusterService.scoreRelease(v2Release)).toBeGreaterThan(
+      ReleaseClusterService.scoreRelease(baseRelease)
+    );
+    // 1080p (100) + CHS_JP (50) + known group (40) = 190
+    expect(ReleaseClusterService.scoreRelease(chsJpRelease)).toBe(190);
+    // 1080p (100) + CHS_CHT (45) + known group (40) = 185
+    expect(ReleaseClusterService.scoreRelease(chsChtRelease)).toBe(185);
+    // 4K (95) + CHT (20) = 115
+    expect(ReleaseClusterService.scoreRelease(cht4kRelease)).toBe(115);
+    // 720p (60) + CHS (40) = 100
+    expect(ReleaseClusterService.scoreRelease(hd720Release)).toBe(100);
+
+    // Locked subgroup (+200) beats sticky lastSubgroup (+120); lastSubgroup ignored when subgroup is set
+    expect(
+      ReleaseClusterService.scoreRelease(chsJpRelease, {
+        subgroup: "喵萌",
+        lastSubgroup: "喵萌",
+      })
+    ).toBe(390);
+    expect(
+      ReleaseClusterService.scoreRelease(chsChtRelease, {
+        lastSubgroup: "lolihouse",
+      })
+    ).toBe(305);
+    expect(
+      ReleaseClusterService.scoreRelease(chsChtRelease, {
+        subgroup: "喵萌",
+        lastSubgroup: "lolihouse",
+      })
+    ).toBe(185);
+
+    // Preferred quality (+80) and preferred lang (+60)
+    expect(
+      ReleaseClusterService.scoreRelease(cht4kRelease, {
+        preferredQuality: "4K",
+        preferredLang: "CHT",
+      })
+    ).toBe(115 + 80 + 60);
+    // CHS matches CHS, CHS_JP, CHS_CHT
+    expect(ReleaseClusterService.scoreRelease(chsJpRelease, { preferredLang: "CHS" })).toBe(250);
+    expect(ReleaseClusterService.scoreRelease(chsChtRelease, { preferredLang: "CHS" })).toBe(245);
+    // CHT matches CHT and CHS_CHT, NOT CHS_JP
+    expect(ReleaseClusterService.scoreRelease(chsChtRelease, { preferredLang: "CHT" })).toBe(245);
+    expect(ReleaseClusterService.scoreRelease(chsJpRelease, { preferredLang: "CHT" })).toBe(190);
+    // Exact CHS_JP / CHS_CHT match only exact tag
+    expect(ReleaseClusterService.scoreRelease(chsJpRelease, { preferredLang: "CHS_JP" })).toBe(250);
+    expect(ReleaseClusterService.scoreRelease(chsChtRelease, { preferredLang: "CHS_JP" })).toBe(185);
+    expect(ReleaseClusterService.scoreRelease(chsChtRelease, { preferredLang: "CHS_CHT" })).toBe(245);
+    expect(ReleaseClusterService.scoreRelease(baseRelease, { preferredLang: "CHS_CHT" })).toBe(140);
+  });
+
+  it("should format raw/empty lang codes into Chinese labels while preserving descriptive lang strings", () => {
+    const releases: AnimeRelease[] = [
+      {
+        rawTitle: "【LoliHouse】[测试][01][1080p][简繁内封]",
+        magnet: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        group: "LoliHouse",
+        episodes: [1],
+        isBatch: false,
+        quality: "1080p",
+        lang: "CHS",
+      },
+      {
+        rawTitle: "【LoliHouse】[测试][01][1080p][简日双语]",
+        magnet: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        group: "LoliHouse",
+        episodes: [1],
+        isBatch: false,
+        quality: "1080p",
+        lang: "",
+      },
+      {
+        rawTitle: "【桜都字幕组】[测试][01][1080p][繁日双语]",
+        magnet: "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+        group: "桜都字幕组",
+        episodes: [1],
+        isBatch: false,
+        quality: "1080p",
+        lang: "CHT",
+      },
+      {
+        rawTitle: "【喵萌奶茶屋】[测试][01][1080p][简繁]",
+        magnet: "magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd",
+        group: "喵萌奶茶屋",
+        episodes: [1],
+        isBatch: false,
+        quality: "1080p",
+        lang: "简繁",
+      },
+    ];
+
+    const clusters = ReleaseClusterService.clusterReleases(releases);
+    expect(clusters.find((c) => c.lang === "简繁内封")).toBeDefined();
+    expect(clusters.find((c) => c.lang === "简日双语")).toBeDefined();
+    expect(clusters.find((c) => c.lang === "繁体")).toBeDefined();
+    expect(clusters.find((c) => c.lang === "简繁")).toBeDefined();
+
+    // Cluster ordering should score 简日双语 (CHS_JP, 50) higher than 简繁内封 (CHS_CHT, 45) for the same group/quality
+    const loliClusters = clusters.filter((c) => c.groupName === "LoliHouse");
+    expect(loliClusters).toHaveLength(2);
+    expect(loliClusters[0].lang).toBe("简日双语");
+    expect(loliClusters[1].lang).toBe("简繁内封");
+  });
 });

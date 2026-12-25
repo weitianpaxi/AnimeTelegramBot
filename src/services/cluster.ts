@@ -1,7 +1,113 @@
-import { AnimeRelease, AnimeReleaseGroupCluster } from "../types";
-import { formatBytes } from "../utils/parser";
+import {
+  AnimeRelease,
+  AnimeReleaseGroupCluster,
+  LangPreference,
+  QualityPreference,
+  SubtitleLangTag,
+} from "../types";
+import {
+  detectSubtitleLangTag,
+  extractReleaseVersion,
+  formatBytes,
+  formatLangLabel,
+  normalizeQuality,
+} from "../utils/parser";
+
+function matchesLangPreference(langTag: SubtitleLangTag, pref: LangPreference): boolean {
+  if (pref === "CHS_JP") return langTag === "CHS_JP";
+  if (pref === "CHS_CHT") return langTag === "CHS_CHT";
+  if (pref === "CHS") return langTag === "CHS" || langTag === "CHS_JP" || langTag === "CHS_CHT";
+  if (pref === "CHT") return langTag === "CHT" || langTag === "CHS_CHT";
+  return false;
+}
 
 export class ReleaseClusterService {
+  private static readonly KNOWN_GROUPS = [
+    "喵萌奶茶屋",
+    "lolihouse",
+    "爱恋字幕社",
+    "极影字幕社",
+    "动漫国字幕组",
+    "天使动漫",
+    "悠哈璃羽字幕社",
+    "诸神字幕组",
+    "幻樱字幕组",
+    "澄空学园",
+    "lilith-raws",
+    "nekomooe",
+    "sweetub",
+  ];
+
+  /**
+   * Scores an individual release using quality, subtitle language tag, known subgroup reputation,
+   * release version (v2 > v1), and optional user preferences.
+   */
+  static scoreRelease(
+    rel: AnimeRelease,
+    prefs?: {
+      subgroup?: string;
+      lastSubgroup?: string;
+      preferredQuality?: QualityPreference;
+      preferredLang?: LangPreference;
+    }
+  ): number {
+    let score = 0;
+
+    // Base quality score
+    const q = normalizeQuality(rel.quality);
+    if (q === "1080p") score += 100;
+    else if (q === "4K") score += 95;
+    else if (q === "720p") score += 60;
+    else score += 50;
+
+    // Base language score
+    const langTag = rel.langTag ?? detectSubtitleLangTag(rel.rawTitle, rel.lang);
+    if (langTag === "CHS_JP") score += 50;
+    else if (langTag === "CHS_CHT") score += 45;
+    else if (langTag === "CHS") score += 40;
+    else if (langTag === "CHT") score += 20;
+
+    // Known subgroup bonus
+    const groupLower = (rel.group || "").toLowerCase();
+    if (this.KNOWN_GROUPS.some((g) => groupLower.includes(g))) {
+      score += 40;
+    }
+
+    // Release version bonus (v2 > v1, etc.)
+    score += (extractReleaseVersion(rel.rawTitle) - 1) * 8;
+
+    // Preference alignment bonuses
+    if (prefs) {
+      const titleLower = (rel.rawTitle || "").toLowerCase();
+      const lockedSub = prefs.subgroup?.trim().toLowerCase();
+      const lastSub = prefs.lastSubgroup?.trim().toLowerCase();
+
+      if (lockedSub && (groupLower.includes(lockedSub) || titleLower.includes(lockedSub))) {
+        score += 200;
+      } else if (
+        !lockedSub &&
+        lastSub &&
+        (groupLower.includes(lastSub) || titleLower.includes(lastSub))
+      ) {
+        score += 120;
+      }
+
+      if (prefs.preferredQuality && prefs.preferredQuality !== "any" && q === prefs.preferredQuality) {
+        score += 80;
+      }
+
+      if (
+        prefs.preferredLang &&
+        prefs.preferredLang !== "any" &&
+        matchesLangPreference(langTag, prefs.preferredLang)
+      ) {
+        score += 60;
+      }
+    }
+
+    return score;
+  }
+
   /**
    * Clusters a flat list of releases into grouped versions by Subtitle Group, Quality, and Language.
    */
@@ -13,7 +119,11 @@ export class ReleaseClusterService {
     for (const rel of releases) {
       const group = rel.group || "未知字幕组";
       const quality = rel.quality || "1080p";
-      const lang = rel.lang || "简日双语";
+      const rawLang = (rel.lang || "").trim();
+      const isRawOrEmpty = !rawLang || /^(CHS|CHT|CHS_JP|CHS_CHT)$/i.test(rawLang);
+      const lang = isRawOrEmpty
+        ? formatLangLabel(rel.langTag ?? detectSubtitleLangTag(rel.rawTitle, rel.lang))
+        : rawLang;
       const key = `${group}___${quality}___${lang}`;
 
       const existing = map.get(key) || [];
@@ -43,9 +153,9 @@ export class ReleaseClusterService {
         const seen = new Set<string>();
         const batchRel = groupReleases.filter((r) => {
           if (!r.isBatch) return false;
-          const key = r.magnet.toLowerCase();
-          if (seen.has(key)) return false;
-          seen.add(key);
+          const magnetKey = r.magnet.toLowerCase();
+          if (seen.has(magnetKey)) return false;
+          seen.add(magnetKey);
           return true;
         });
         finalReleases = batchRel;
@@ -67,13 +177,13 @@ export class ReleaseClusterService {
             const ep = r.episodes[0];
             epSet.add(ep);
             const existing = singleMap.get(ep);
-            if (!existing || this.extractReleaseVersion(r.rawTitle) > this.extractReleaseVersion(existing.rawTitle)) {
+            if (!existing || extractReleaseVersion(r.rawTitle) > extractReleaseVersion(existing.rawTitle)) {
               singleMap.set(ep, r);
             }
           } else {
-            const key = r.magnet.toLowerCase();
-            if (!seenUnnumbered.has(key)) {
-              seenUnnumbered.add(key);
+            const magnetKey = r.magnet.toLowerCase();
+            if (!seenUnnumbered.has(magnetKey)) {
+              seenUnnumbered.add(magnetKey);
               unnumbered.push(r);
             }
           }
@@ -116,37 +226,25 @@ export class ReleaseClusterService {
     let score = 0;
 
     // Quality weight
-    if (/2160p|4k/i.test(c.quality)) score += 95;
-    else if (/1080p/i.test(c.quality)) score += 100;
-    else if (/720p/i.test(c.quality)) score += 60;
+    const q = normalizeQuality(c.quality);
+    if (q === "4K") score += 95;
+    else if (q === "1080p") score += 100;
+    else if (q === "720p") score += 60;
     else score += 50;
 
-    // Language weight
-    if (/简日|双语/i.test(c.lang)) score += 50;
-    else if (/简繁|内封/i.test(c.lang)) score += 45;
-    else if (/简|\bCHS\b/i.test(c.lang)) score += 40;
-    else if (/繁|\bCHT\b/i.test(c.lang)) score += 20;
+    // Language weight aligned with scoreRelease
+    const firstRel = c.releases[0];
+    const langTag = firstRel?.langTag ?? detectSubtitleLangTag(firstRel?.rawTitle || "", c.lang);
+    if (langTag === "CHS_JP") score += 50;
+    else if (langTag === "CHS_CHT") score += 45;
+    else if (langTag === "CHS") score += 40;
+    else if (langTag === "CHT") score += 20;
 
     // Batch pack bonus
     if (c.isBatch) score += 30;
 
     // Popular known groups bonus
-    const knownGroups = [
-      "喵萌奶茶屋",
-      "lolihouse",
-      "爱恋字幕社",
-      "极影字幕社",
-      "动漫国字幕组",
-      "天使动漫",
-      "悠哈璃羽字幕社",
-      "诸神字幕组",
-      "幻樱字幕组",
-      "澄空学园",
-      "lilith-raws",
-      "nekomooe",
-      "sweetub",
-    ];
-    if (knownGroups.some((g) => c.groupName.toLowerCase().includes(g))) {
+    if (this.KNOWN_GROUPS.some((g) => c.groupName.toLowerCase().includes(g))) {
       score += 40;
     }
 
@@ -154,10 +252,5 @@ export class ReleaseClusterService {
     score += Math.min(c.episodeCount * 2, 40);
 
     return score;
-  }
-
-  private static extractReleaseVersion(rawTitle: string): number {
-    const match = rawTitle.match(/\d{1,3}v(\d+)/i);
-    return match ? parseInt(match[1], 10) : 1;
   }
 }

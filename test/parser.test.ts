@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { parseTitle, cleanXmlString, cleanMagnet, base32ToHex, evaluateFile } from "../src/utils/parser";
+import {
+  parseTitle,
+  cleanXmlString,
+  cleanMagnet,
+  base32ToHex,
+  evaluateFile,
+  detectSubtitleLangTag,
+  formatLangLabel,
+  normalizeQuality,
+  extractReleaseVersion,
+} from "../src/utils/parser";
 
 describe("Title Parser Utility", () => {
   it("should clean CDATA and HTML entities properly", () => {
@@ -207,5 +217,58 @@ describe("Title Parser Utility", () => {
     expect(genuineBatch.episodes.length).toBe(12);
     expect(genuineBatch.episodes[0]).toBe(13);
     expect(genuineBatch.episodes[11]).toBe(24);
+  });
+
+  it("should detect fine-grained subtitle langTag and preserve backward-compatible lang in parseTitle", () => {
+    expect(detectSubtitleLangTag("[LoliHouse] 某番 - 01 [1080p][简繁内封]")).toBe("CHS_CHT");
+    expect(detectSubtitleLangTag("[LoliHouse] 某番 - 01 [1080p][简繁日内封]")).toBe("CHS_CHT");
+    expect(detectSubtitleLangTag("[LoliHouse] 某番 - 01 [1080p][CHS_CHT]")).toBe("CHS_CHT");
+    expect(detectSubtitleLangTag("[LoliHouse] 某番 - 01 [1080p][双语内封]")).toBe("CHS_CHT");
+    expect(detectSubtitleLangTag("[喵萌奶茶屋] 某番 - 01 [1080p][简日双语]")).toBe("CHS_JP");
+    expect(detectSubtitleLangTag("[喵萌奶茶屋] 某番 - 01 [1080p][JPSC]")).toBe("CHS_JP");
+    expect(detectSubtitleLangTag("[桜都字幕组] 某番 - 01 [1080p][繁日双语]")).toBe("CHT");
+    expect(detectSubtitleLangTag("[桜都字幕组] 某番 - 01 [1080p][JPTC]")).toBe("CHT");
+    expect(detectSubtitleLangTag("[Group] 某番 - 01 [1080p][CHS]")).toBe("CHS");
+    expect(detectSubtitleLangTag("[Group] 某番 - 01 [1080p][CHT]")).toBe("CHT");
+    expect(detectSubtitleLangTag("[Group] 某番 - 01 [1080p][双语]")).toBe("CHS_JP");
+    expect(detectSubtitleLangTag("[Group] 某番 - 01 [1080p]", "简繁内封")).toBe("CHS_CHT");
+
+    const chsCht = parseTitle("[LoliHouse] 某番 - 01 [1080p][简繁内封]");
+    expect(chsCht.lang).toBe("CHS");
+    expect(chsCht.langTag).toBe("CHS_CHT");
+
+    const chsChtJp = parseTitle("[LoliHouse] 某番 - 01 [1080p][简繁日内封]");
+    expect(chsChtJp.lang).toBe("CHS");
+    expect(chsChtJp.langTag).toBe("CHS_CHT");
+
+    const chsJp = parseTitle("[喵萌奶茶屋] 某番 - 01 [1080p][简日双语]");
+    expect(chsJp.lang).toBe("CHS");
+    expect(chsJp.langTag).toBe("CHS_JP");
+
+    const chtJp = parseTitle("[桜都字幕组] 某番 - 01 [1080p][繁日双语]");
+    expect(chtJp.lang).toBe("CHT");
+    expect(chtJp.langTag).toBe("CHT");
+  });
+
+  it("should format lang labels, normalize quality buckets, and extract release versions", () => {
+    expect(formatLangLabel("CHS_JP")).toBe("简日双语");
+    expect(formatLangLabel("CHS_CHT")).toBe("简繁内封");
+    expect(formatLangLabel("CHS")).toBe("简体");
+    expect(formatLangLabel("CHT")).toBe("繁体");
+    expect(formatLangLabel("any")).toBe("不限");
+    expect(formatLangLabel("  简繁  ")).toBe("简繁");
+    expect(formatLangLabel("")).toBe("");
+    expect(formatLangLabel(undefined)).toBe("");
+
+    expect(normalizeQuality("2160p")).toBe("4K");
+    expect(normalizeQuality("4K")).toBe("4K");
+    expect(normalizeQuality("1080P")).toBe("1080p");
+    expect(normalizeQuality("720p")).toBe("720p");
+    expect(normalizeQuality("480p")).toBe("other");
+    expect(normalizeQuality(undefined)).toBe("other");
+
+    expect(extractReleaseVersion("[Group] Title - 01 [1080p]")).toBe(1);
+    expect(extractReleaseVersion("[Group] Title - 01v2 [1080p]")).toBe(2);
+    expect(extractReleaseVersion("[Group] Title - 12V3 [1080p]")).toBe(3);
   });
 });
