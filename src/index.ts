@@ -161,10 +161,10 @@ export default {
   },
 
   /**
-   * Cloudflare Workers Cron Trigger Handler (runs every 12 hours)
+   * Cloudflare Workers Cron Trigger Handler (runs every 4 hours; sends daily/weekly digests at 20:00 Asia/Shanghai)
    */
   async scheduled(event: ScheduledEvent, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     console.log(`[Cron] Scheduled trigger fired at ${new Date().toISOString()} (cron: ${event.cron})`);
-    ctx.waitUntil(SubscriptionScheduler.runCheck(env));
+    ctx.waitUntil(SubscriptionScheduler.runScheduled(env, event.cron));
   },
 };
