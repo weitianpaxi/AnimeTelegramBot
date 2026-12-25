@@ -19,6 +19,8 @@ export interface SearchSessionData {
   originalTitle?: string; // Japanese original title
   season: number; // Season number
   isMultiSeason?: boolean; // Whether franchise has multiple seasons
+  subjectId?: number;
+  airDate?: string;
   year?: string;
   totalEps?: number;
   score?: number;

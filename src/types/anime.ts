@@ -1,5 +1,7 @@
 export type SourceType = "auto" | "mikan" | "dmhy";
 
+export type SubtitleLangTag = "CHS_JP" | "CHS_CHT" | "CHS" | "CHT";
+
 export interface AnimeRelease {
   rawTitle: string;
   magnet: string;
@@ -8,6 +10,7 @@ export interface AnimeRelease {
   isBatch: boolean;
   quality: string;
   lang: string;
+  langTag?: SubtitleLangTag;
   size?: number; // Size in bytes
   sizeFormatted?: string; // e.g. "650 MB" or "1.2 GB"
   pubDate?: string;
@@ -19,6 +22,7 @@ export interface ParsedTitleInfo {
   group: string;
   quality: string;
   lang: string;
+  langTag?: SubtitleLangTag;
   isBatch: boolean;
   episodes: number[];
 }
@@ -50,4 +54,28 @@ export interface BangumiAnimeMeta {
   platform?: string; // "TV" | "OVA" | "Movie" | "WEB"
   summary?: string;
   score?: number;
+}
+
+export interface BangumiEpisodeInfo {
+  id: number;
+  type: number; // 0 = main episode
+  sort: number;
+  ep?: number;
+  name: string;
+  nameCn: string;
+  airdate: string; // YYYY-MM-DD or ""
+}
+
+export interface BangumiCandidate {
+  subjectId: number;
+  name: string;
+  nameCn: string;
+  officialTitle: string;
+  season: number;
+  isMultiSeason?: boolean;
+  airDate?: string;
+  year?: string;
+  totalEps?: number;
+  score?: number;
+  platform?: string;
 }

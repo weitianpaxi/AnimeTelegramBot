@@ -1,4 +1,11 @@
-import { Env, InlineKeyboardButton, U115OfflineTaskResponse, UserConfig } from "../types";
+import {
+  Env,
+  InlineKeyboardButton,
+  LangPreference,
+  QualityPreference,
+  U115OfflineTaskResponse,
+  UserConfig,
+} from "../types";
 import { StorageService } from "../services/storage";
 import { escapeHtml } from "../services/telegram";
 import { U115Client } from "../services/u115";
@@ -27,6 +34,11 @@ export interface SubQuickActionPayload {
   subgroup?: string;
   season: number;
   totalEps?: number;
+  subjectId?: number;
+  airDate?: string;
+  preferredQuality?: QualityPreference;
+  preferredLang?: LangPreference;
+  pushedEpisodes?: number[];
 }
 
 export interface DeleteActionPayload {
