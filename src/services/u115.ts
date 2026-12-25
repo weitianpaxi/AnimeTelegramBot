@@ -165,14 +165,27 @@ export class U115Client {
     return organize.cleanJunkAndEmptyFolders(this, targetCid);
   }
 
+  async scanSeasonEpisodes(seasonCid: string, episodeOffset: number = 0): Promise<number[]> {
+    return organize.scanSeasonEpisodes(this, seasonCid, episodeOffset);
+  }
+
   async organizeSeasonDir(
     animeName: string,
     season: number = 1,
     targetCid?: string,
     rootCid: string = "0",
-    explicitOfficialName?: string
+    explicitOfficialName?: string,
+    episodeOffset: number = 0
   ): Promise<{ moved: number; renamed: number; sampleNames: string[]; officialTitle: string; season: number }> {
-    return organize.organizeSeasonDir(this, animeName, season, targetCid, rootCid, explicitOfficialName);
+    return organize.organizeSeasonDir(
+      this,
+      animeName,
+      season,
+      targetCid,
+      rootCid,
+      explicitOfficialName,
+      episodeOffset
+    );
   }
 
   async deleteAnimeAndTasks(

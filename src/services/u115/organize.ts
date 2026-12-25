@@ -346,13 +346,69 @@ export async function cleanJunkAndEmptyFolders(
   };
 }
 
+export async function scanSeasonEpisodes(
+  client: U115Client,
+  seasonCid: string,
+  episodeOffset: number = 0
+): Promise<number[]> {
+  if (!seasonCid || seasonCid === "0") {
+    return [];
+  }
+
+  const episodes = new Set<number>();
+
+  const collectFromItems = (items: any[]) => {
+    for (const item of items) {
+      if (!item || !item.fid) continue;
+      const name = String(item.n || "");
+      const size = typeof item.s === "number" ? item.s : undefined;
+      if (evaluateFile(name, size) !== "keep_video") continue;
+
+      const parsed = parseTitle(name);
+      if (parsed.isBatch || parsed.episodes.length === 0) continue;
+
+      const rawEp = parsed.episodes[0];
+      if (!Number.isFinite(rawEp) || rawEp <= 0) continue;
+
+      const ep =
+        episodeOffset > 0 && !/S\d{1,2}E\d+/i.test(name) && rawEp > episodeOffset
+          ? rawEp - episodeOffset
+          : rawEp;
+      episodes.add(ep);
+    }
+  };
+
+  try {
+    const items = await client.listFiles(seasonCid);
+    collectFromItems(items);
+
+    const subDirs = items
+      .filter((item: any) => item && item.cid && String(item.cid) !== String(seasonCid) && !item.fid)
+      .slice(0, 5);
+
+    for (const dir of subDirs) {
+      try {
+        const subItems = await client.listFiles(String(dir.cid));
+        collectFromItems(subItems);
+      } catch (err) {
+        console.warn(`[115 scanSeasonEpisodes] Error scanning subfolder CID ${dir.cid}:`, err);
+      }
+    }
+  } catch (err) {
+    console.warn(`[115 scanSeasonEpisodes] Error scanning CID ${seasonCid}:`, err);
+  }
+
+  return Array.from(episodes).sort((a, b) => a - b);
+}
+
 export async function organizeSeasonDir(
   client: U115Client,
   animeName: string,
   season: number = 1,
   targetCid?: string,
   rootCid: string = "0",
-  explicitOfficialName?: string
+  explicitOfficialName?: string,
+  episodeOffset: number = 0
 ): Promise<{ moved: number; renamed: number; sampleNames: string[]; officialTitle: string; season: number }> {
   if (targetCid === "0") {
     throw new Error("Refusing to organize 115 root directory (CID 0)");
@@ -478,7 +534,14 @@ export async function organizeSeasonDir(
     const isSubtitle = evaluation === "keep_sub" || ALLOWED_SUBTITLE_EXTS.has(ext.toLowerCase());
 
     if (parsed.episodes.length > 0) {
-      const epNum = parsed.episodes[0];
+      let epNum = parsed.episodes[0];
+      if (
+        episodeOffset > 0 &&
+        !/S\d{1,2}E\d+/i.test(oldName) &&
+        epNum > episodeOffset
+      ) {
+        epNum = epNum - episodeOffset;
+      }
       const epStr = String(epNum).padStart(2, "0");
       const subLangSuffix = isSubtitle
         ? extractSubtitleLangSuffix(oldName, ext, officialTitle)
