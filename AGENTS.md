@@ -23,12 +23,14 @@
 3. **配置、权限与敏感信息隔离**：
    - 本地 `wrangler.toml` 包含实际敏感 ID，已由 `.gitignore` 排除；版本库中仅允许提交与维护 `wrangler.example.toml` 模板（保留 `<YOUR_KV_NAMESPACE_ID>` 与 `YOUR_TELEGRAM_USER_ID` 占位符）。
    - **Fail-Closed 管理员门禁**：`TG_ADMIN_ID` 为必填项；若未设置、为空或仍为 `"YOUR_TELEGRAM_USER_ID"`，必须拒绝一切消息与内联按钮回调。
-   - **Webhook 与流媒体密钥**：
+   - **Webhook、MCP 与流媒体密钥**：
      - 配置 `TG_WEBHOOK_SECRET` 后，入口 `POST` 请求必须校验 `X-Telegram-Bot-Api-Secret-Token` 请求头（恒定时间比对，不匹配返回 `401`）；
      - `/setwebhook` 与 `/webhookinfo` HTTP 管理端点受 `TG_BOT_TOKEN` 保护，支持 `X-Admin-Secret`、`Authorization: Bearer` 或 `?secret=`（恒定时间比对），其中 `/setwebhook` 默认绑定目标为 `https://<host>/webhook`（除非显式传入 `?url=`）；
-     - `/play`、`/stream`、`/ts` 使用 `STREAM_SECRET || TG_BOT_TOKEN` 进行 HMAC-SHA256 签名与校验。
+     - **Remote MCP 端点 (`POST /mcp`) 独立 Fail-Closed 门禁**：受 Worker Secret `MCP_AUTH_TOKEN` 保护（与 `TG_BOT_TOKEN` 严格隔离）；未设置、为空或仍为 `"YOUR_MCP_AUTH_TOKEN"` 时必须返回 `503`；缺失或无效令牌返回 `401`；仅接受请求头 `Authorization: Bearer <token>` 或 `X-MCP-Token`（严禁 URL 查询参数传参）并使用恒定时间 `timingSafeEqual` 比对；
+     - `/play`、`/stream`、`/ts` 使用 `STREAM_SECRET || TG_BOT_TOKEN` 进行 HMAC-SHA256 签名与校验（纯 Agent 模式下 `TG_BOT_TOKEN` 可留空，推荐显式配置 `STREAM_SECRET`）；
+     - **高危 MCP 工具保护**：`library_delete_anime` 必须执行两步 Dry-Run/Confirm（`confirm: false` 预览后方可 `confirm: true` 执行）；`profile_get` 与 `anime://profile` 严禁泄露 115 Cookie 或任何密钥。
    - **115 Cookie 存储说明**：115 Cookie 保存于 Cloudflare Workers KV，依赖 Cloudflare KV 静态加密保护；请勿误述为自定义 AES 存储。
-   - 严禁将 Telegram Token、115 Cookie、KV 命名空间 ID、个人域名或个人账号 ID 硬编码提交到版本控制中。
+   - 严禁将 Telegram Token、MCP Auth Token、115 Cookie、KV 命名空间 ID、个人域名或个人账号 ID 硬编码提交到版本控制中。
 
 4. **Telegram 回调数据长度限制 (`callback_data` <= 64 bytes) 与 HTML 安全**：
    - Telegram 对内联键盘按钮的 `callback_data` 限制为最大 **64 字节**（UTF-8）；
@@ -85,11 +87,12 @@ src/
 │       ├── subscription.ts # /sub (智能向导), /subedit, /unsub, /subs, /summary, /checksub 追更订阅管理
 │       └── system.ts       # /start, /help, /login, /status (含追番总结入口), /setdomain, /source
 ├── services/
+│   ├── agentProfile.ts     # Agent 观影品味档案 KV 服务 (agent_taste_profile)、候选匹配 (evaluateAnimeCandidate) 与版本排序 (rankClustersForProfile)
 │   ├── aggregator.ts       # 智能多源聚合搜索服务 (Mikan + DMHY 并发聚合与日语原名检索)
-│   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据、多候选检索 (searchAnimeCandidates)、前传图谱季度推导与单集播出日期 KV 缓存 (getEpisodes)
+│   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据、放送日历 (getAiringCalendar)、多条件发现 (discoverAnime)、详情 (getSubjectDetail)、多候选检索 (searchAnimeCandidates)、前传图谱季度推导与单集播出日期 KV 缓存 (getEpisodes)
 │   ├── cluster.ts          # 资源多版本智能聚类与评分引擎 (画质/语言标签/字幕组锁定与粘性 lastSubgroup)
 │   ├── dmhy.ts             # 动漫花园 (DMHY) RSS 解析器与去重
-│   ├── scheduler.ts        # 4 小时 Cron 定时追更调度器 (0 */4 * * *，北京时间 00/04/08/12/16/20 点；runScheduled 于 20:00 发日报、周日 20:00 发完整周报；含延迟整理闭环、失败防抖告警与集数偏移)
+│   ├── scheduler.ts        # 4 小时 Cron 定时追更调度器 (0 */4 * * *，北京时间 00/04/08/12/16/20 点；runScheduled 于 20:00 发日报、周日 20:00 发完整周报；含延迟整理闭环、失败防抖告警、集数偏移与 Telegram 可选守卫)
 │   ├── searchSession.ts    # 临时搜索会话 KV 服务 (规避 64 字节 callback_data 限制)
 │   ├── storage.ts          # 用户配置 (115 Cookie 依赖 KV 静态加密保护)、登录会话、待处理磁链与短 ID 动作会话服务 (含选番向导与紧凑按钮会话)
 │   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD、历史字段归一化、季度消歧、状态机、活动事件日志与日报/周报状态持久化)
@@ -104,18 +107,33 @@ src/
 │   │   └── stream.ts       # 原画直链 (Chrome downurl) 与 HLS M3U8 解析
 │   └── providers/
 │       └── mikan.ts        # 蜜柑计划 (Mikan) 结构化 XML RSS 解析器与 Base32 磁链转换
+├── mcp/                    # 零依赖原生 TypeScript MCP 2025-03-26 Streamable HTTP 服务端 (/mcp)
+│   ├── protocol.ts         # 无状态 JSON-RPC 2.0 协议编解码、MCP_AUTH_TOKEN Header 鉴权 (timingSafeEqual) 与 CORS 响应
+│   ├── registry.ts         # Tools (18) / Resources (4) / Prompts (3) 统一注册与调用分发
+│   ├── resources.ts        # 只读 application/json 资源 (anime://status, profile, subscriptions, digest/weekly)
+│   ├── prompts.ts          # 策展与巡检 Prompt 模板 (curate_season_anime, weekly_tracking_review, pick_best_release)
+│   └── tools/
+│       ├── discovery.ts    # anime_get_calendar, anime_discover, anime_get_details, anime_search_resources
+│       ├── profile.ts      # profile_get, profile_update
+│       ├── subscriptions.ts # subscription_list, subscription_upsert, subscription_update, subscription_remove, subscription_check, subscription_summary
+│       └── drive.ts        # download_episodes, offline_tasks_status, library_organize, library_delete_anime, drive_status_and_auth, drive_folders
 ├── types/
 │   ├── 115.ts              # 115 API 请求与响应类型
+│   ├── agent.ts            # AgentTasteProfile、Bangumi 发现/详情/日历与 MCP JSON-RPC 契约类型
 │   ├── anime.ts            # 动漫资源、发布项、字幕语言标签与 Bangumi 候选/单集类型
 │   ├── cluster.ts          # 聚类卡片与搜索会话类型定义
-│   ├── index.ts            # 全局类型汇总结构与 Worker 环境接口 (Env)
-│   ├── subscription.ts     # 追更订阅模型、偏好、待整理队列、活动事件日志与日报/周报状态类型
+│   ├── index.ts            # 全局类型汇总结构与 Worker 环境接口 (Env，含 MCP_AUTH_TOKEN?)
+│   ├── subscription.ts     # 追更订阅模型 (含可选 agentNote/tags)、偏好、待整理队列、活动事件日志与日报/周报状态类型
 │   └── telegram.ts         # Telegram Update, Message, CallbackQuery 类型
 ├── utils/
 │   ├── crypto115.ts        # 115 API 加密与解密工具 (UTF-8 安全编解码)
 │   ├── parser.ts           # 标题正则解析器、langTag 字幕语言检测 (CHS_JP/CHS_CHT/CHS/CHT)、画质/版本规范化、Base32 转 Hex 转换器、发布项去重与容量格式化
 │   └── security.ts         # HMAC-SHA256 安全签名、TS Token 与恒定时间校验 (timingSafeEqual)
-└── index.ts                # Cloudflare Worker 纯净主入口 (HTTP 路由、管理鉴权、Webhook Secret 与 4 小时 scheduled Cron 调度 runScheduled)
+└── index.ts                # Cloudflare Worker 纯净主入口 (HTTP 路由、/mcp 鉴权分发、管理鉴权、Webhook Secret 与 4 小时 scheduled Cron 调度 runScheduled)
+
+.agents/skills/anime-115-agent/SKILL.md  # 工作区自动发现的 Agent Skill (SOP)
+agent/                                   # MCP 客户端配置模板 (mcp_config.example.json) 与可复制插件包 (plugin/)
+docs/AGENT_ARCHITECTURE_DECISIONS.md     # Remote MCP + Skill 架构演进 ADR 文档
 ```
 
 ---
@@ -145,6 +163,7 @@ src/
 | `/status` | `handleStatusCommand` (`messages/system.ts`) | 查看 115 账号状态、动漫与磁力保存目录、活跃域名、数据源及活跃追更数（附带 `📊 追番总结` 快捷按钮） |
 | `/login` | `handleLoginCommand` (`messages/system.ts`) | 获取 115 登录二维码图片，手机扫码并在 App 确认后一键绑定（保留现有配置） |
 | `/help` 或 `/start` | `sendHelpMessage` (`messages/system.ts`) | 查看帮助说明与可用指令列表 |
+| `POST /mcp` | `src/mcp/protocol.ts` (`index.ts`) | 远程 MCP `2025-03-26` Streamable HTTP 端点（无状态 JSON-RPC 2.0，`MCP_AUTH_TOKEN` Fail-Closed Header 鉴权，`OPTIONS` -> 204、`GET` -> 405、`DELETE` -> 204；暴露 18 Tools、4 Resources、3 Prompts） |
 | `GET /play`, `/stream`, `/ts` | `handlers/stream.ts` | 播放器 Deep Link 落地页、原画/代理流分发与签名防盗链 HLS 切片代理 |
 
 ---
@@ -153,13 +172,16 @@ src/
 
 本项目测试套件位于 `test/` 目录，由 **Vitest** 驱动，全部设计为隔离的纯函数或 Mock KV 测试，通过 `npm run typecheck && npm run test` 执行全量验证：
 
+- `test/agentProfile.test.ts`: Agent 观影品味档案默认值归一化、更新去重/边界校验、`evaluateAnimeCandidate` 与 `rankClustersForProfile` 确定性打分。
 - `test/aggregator.test.ts`: 多源并发聚合搜索 (`auto` / `mikan` / `dmhy`) 与日语原名补充检索。
 - `test/bangumi.test.ts`: Bangumi 元数据解析、多候选检索、启发式与「前传」关联图谱季度推导、单集播出日期 KV 缓存与已播出集数计算。
+- `test/bangumiDiscover.test.ts`: Bangumi 放送日历（`bgm_calendar_v1` 缓存）、多条件发现筛选与番剧详情（`bgm_subj:` 缓存及动画关联解析）。
 - `test/cluster.test.ts`: 发布版本聚类、`scoreRelease` 偏好打分与粘性字幕组排序算法、选卡/选集卡片渲染。
 - `test/digest.test.ts`: 上海时区日期/周次工具、缺集诊断与 Bangumi 单集缓存、巡检汇总/日报/周报/手动总结 HTML 渲染与去重。
 - `test/dmhy.test.ts` & `test/mikan.test.ts`: 动漫花园与蜜柑计划 RSS XML 解析、超时参数及全量多版本去重保留。
 - `test/handlers.test.ts`: Fail-Closed ACL、`@bot` 指令与多词片名解析、`<= 64` 字节回调与 KV 动作会话压缩、`/sub` 智能向导、`/subs` 看板筛选/详情/编辑/单条操作、`/summary`、`/subedit`、磁链 `dn` 提取及 HTML 实体安全。
 - `test/magnet.test.ts`: 磁链正则提取（任意参数顺序）、Base32 转 Hex SHA1、首次暂存 KV 与专属目录清理。
+- `test/mcp.test.ts`: `/mcp` Fail-Closed `MCP_AUTH_TOKEN` 鉴权（503/401/Header-only）、HTTP 方法语义（`OPTIONS`/`GET`/`DELETE`/`POST`）、18 Tools / 4 Resources / 3 Prompts 契约与 `library_delete_anime` 两步 Dry-Run/Confirm 保护。
 - `test/organize.test.ts`: `organizeSeasonDir` 根目录防护与 `episodeOffset` 偏移映射、`scanSeasonEpisodes` 进度扫描、递归展平、`listFilesStrict` 异常中断、多字幕防覆盖及 `deleteAnimeAndTasks` 安全匹配。
 - `test/parser.test.ts`: 标题正则解析、季度/集数/批次边界提取、`langTag` 语言标签检测、Base32 转 Hex SHA1 校验、容量格式化与发布项去重。
 - `test/path.test.ts`: 115 路径多层级拆解、分页列举、`mkdir` 异常抛出与 `sanitizeDriveName`。
