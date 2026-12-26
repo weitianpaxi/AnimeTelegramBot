@@ -51,7 +51,7 @@ export function getProfileTools(): McpRegisteredTool[] {
     definition: {
       name: "profile_update",
       description:
-        "增量更新用户的观影品味档案（题材偏好/避雷、最低评分、画质/语言、偏好/屏蔽字幕组、自动订阅策略、备注）。",
+        "增量更新用户的观影品味档案（题材偏好/避雷、最低评分、画质/语言、偏好/屏蔽字幕组、自动订阅策略、备注）。其中 blockedSubgroups 同时作用于 anime_search_resources 推荐排序以及未锁定字幕组订阅的定时/自动追更下载（单条订阅显式锁定的 subgroup 优先级更高）。",
       inputSchema: {
         type: "object",
         properties: {
@@ -89,7 +89,8 @@ export function getProfileTools(): McpRegisteredTool[] {
           blockedSubgroups: {
             type: "array",
             items: { type: "string" },
-            description: "屏蔽字幕组列表（自动去重）。",
+            description:
+              "屏蔽字幕组列表（自动去重）。同时作用于 anime_search_resources 推荐排序以及未锁定字幕组订阅的自动/Cron 追更下载（若单条订阅显式锁定了 subgroup，则以该订阅锁定为准）。",
           },
           autoSubscribePolicy: {
             type: "string",

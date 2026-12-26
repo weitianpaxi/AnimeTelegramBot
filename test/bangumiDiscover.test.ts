@@ -429,5 +429,86 @@ describe("BangumiService discovery, calendar, and detail", () => {
       expect(await BangumiService.getSubjectDetail(99999, kv)).toBeNull();
       expect(kv.put).not.toHaveBeenCalled();
     });
+
+    it("reuses preloaded relations in resolveSeasonInfo so unnumbered titles fetch /subjects/{id}/subjects exactly once (A4)", async () => {
+      const { kv } = createMockKv();
+      const relationFetchCounts = new Map<string, number>();
+
+      global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith("/subjects")) {
+          relationFetchCounts.set(urlStr, (relationFetchCounts.get(urlStr) || 0) + 1);
+        }
+
+        // Case 1: unnumbered standalone title with no prequels
+        if (urlStr === `${API_ENDPOINTS.BANGUMI_SUBJECTS}/7201`) {
+          return {
+            ok: true,
+            json: async () => ({
+              id: 7201,
+              name: "Original Test Anime",
+              name_cn: "原创测试番",
+              date: "2026-04-05",
+              eps: 12,
+              platform: "TV",
+              summary: "Standalone original anime",
+              rating: { score: 8.1, rank: 210 },
+              tags: [{ name: "原创", count: 300 }],
+              meta_tags: ["TV"],
+            }),
+          } as Response;
+        }
+        if (urlStr === `${API_ENDPOINTS.BANGUMI_SUBJECTS}/7201/subjects`) {
+          return { ok: true, json: async () => [] } as Response;
+        }
+
+        // Case 2: unnumbered sequel title with 1 prequel (7201)
+        if (urlStr === `${API_ENDPOINTS.BANGUMI_SUBJECTS}/7202`) {
+          return {
+            ok: true,
+            json: async () => ({
+              id: 7202,
+              name: "Original Test Anime: Next Chapter",
+              name_cn: "原创测试番 续篇",
+              date: "2027-04-05",
+              eps: 12,
+              platform: "TV",
+              summary: "Unnumbered sequel resolved via prequel relation",
+              rating: { score: 8.4, rank: 150 },
+              tags: [{ name: "原创", count: 400 }],
+              meta_tags: ["TV"],
+            }),
+          } as Response;
+        }
+        if (urlStr === `${API_ENDPOINTS.BANGUMI_SUBJECTS}/7202/subjects`) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                id: 7201,
+                type: 2,
+                relation: "前传",
+                name: "Original Test Anime",
+                name_cn: "原创测试番",
+              },
+            ],
+          } as Response;
+        }
+
+        return { ok: false, status: 404, statusText: "Not Found" } as Response;
+      }) as unknown as typeof fetch;
+
+      const standalone = await BangumiService.getSubjectDetail(7201, kv);
+      expect(standalone?.season).toBe(1);
+      expect(standalone?.isMultiSeason).toBe(false);
+      expect(relationFetchCounts.get(`${API_ENDPOINTS.BANGUMI_SUBJECTS}/7201/subjects`)).toBe(1);
+
+      relationFetchCounts.clear();
+      const sequel = await BangumiService.getSubjectDetail(7202, kv);
+      expect(sequel?.season).toBe(2);
+      expect(sequel?.isMultiSeason).toBe(true);
+      expect(relationFetchCounts.get(`${API_ENDPOINTS.BANGUMI_SUBJECTS}/7202/subjects`)).toBe(1);
+      expect(relationFetchCounts.get(`${API_ENDPOINTS.BANGUMI_SUBJECTS}/7201/subjects`)).toBe(1);
+    });
   });
 });

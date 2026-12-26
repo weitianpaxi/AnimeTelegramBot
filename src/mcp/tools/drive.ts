@@ -1,16 +1,25 @@
-import { DEFAULT_DIRECT_DOWNLOAD_DIR } from "../../config/constants";
+import { DEFAULT_DIRECT_DOWNLOAD_DIR, KV_KEYS } from "../../config/constants";
 import {
   analyzeOfflinePushResult,
   extractInfoHashFromCleanMagnet,
 } from "../../handlers/magnetShared";
 import { getPlayDomain } from "../../handlers/stream";
 import { BangumiService } from "../../services/bangumi";
+import {
+  type AnimeDeletePlan,
+  areDeletePlansEqual,
+  buildAnimeSeasonPath,
+  buildDeletePlanRequestKey,
+  mergeSortedUniqueEpisodes,
+  reconcilePendingOrganizeAfterScan,
+  resolveAnimeDeletePlan,
+  resolveSubscriptionTarget,
+} from "../../services/libraryRules";
 import { StorageService } from "../../services/storage";
 import { SubscriptionService } from "../../services/subscription";
-import { U115Client, sanitizeDriveName } from "../../services/u115";
-import { extractExplicitSeason, isTaskMatchingAnime } from "../../services/u115/organize";
+import { U115Client } from "../../services/u115";
+import { extractExplicitSeason } from "../../services/u115/organize";
 import type {
-  AnimeSubscription,
   McpRegisteredTool,
   SourceType,
   UserConfig,
@@ -20,6 +29,15 @@ import { generateStreamToken } from "../../utils/security";
 
 const VALID_SOURCES: ReadonlySet<SourceType> = new Set(["auto", "mikan", "dmhy"]);
 const NORMALIZED_MAGNET_REGEX = /^magnet:\?xt=urn:btih:[a-f0-9]{40}$/i;
+const DELETE_PLAN_TTL_SECONDS = 900; // 15 minutes
+
+interface StoredDeletePlan {
+  planId: string;
+  requestKey: string;
+  request: { subscriptionId?: string; animeName?: string; season?: number };
+  plan: AnimeDeletePlan;
+  createdAt: string;
+}
 
 function asOptionalString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -40,17 +58,6 @@ function normalizeWorkerDomain(raw: string): string {
     .trim();
 }
 
-function buildSeasonPath(
-  rootPath: string | undefined,
-  officialTitle: string,
-  season: number
-): string {
-  const safeRoot = (rootPath || "/").trim().replace(/\/+$/, "");
-  const folderName = sanitizeDriveName(officialTitle) || officialTitle;
-  const seasonLabel = `Season ${String(season).padStart(2, "0")}`;
-  return safeRoot ? `${safeRoot}/${folderName}/${seasonLabel}` : `/${folderName}/${seasonLabel}`;
-}
-
 function notAuthenticatedResult() {
   return {
     isError: true,
@@ -61,45 +68,45 @@ function notAuthenticatedResult() {
   };
 }
 
-function findAllMatchingSubscriptions(
-  allSubs: AnimeSubscription[],
-  subscriptionId?: string,
-  animeName?: string,
-  season?: number
-): AnimeSubscription[] {
-  const matches: AnimeSubscription[] = [];
-  const seenIds = new Set<string>();
-  const lowerName = animeName?.trim().toLowerCase();
-
-  for (const sub of allSubs) {
-    if (season !== undefined && sub.season !== season) continue;
-
-    let hit = false;
-    if (subscriptionId && sub.id === subscriptionId) {
-      hit = true;
-    } else if (lowerName) {
-      const names = [sub.animeName, sub.officialTitle, sub.japaneseName];
-      hit = names.some((n) => typeof n === "string" && n.trim().toLowerCase() === lowerName);
-    }
-
-    if (hit && !seenIds.has(sub.id)) {
-      seenIds.add(sub.id);
-      matches.push(sub);
-    }
+function generateDeletePlanId(): string {
+  const ts = Date.now().toString(36).slice(-8);
+  let rand = "";
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    rand = Array.from(bytes, (b) => (b % 36).toString(36)).join("");
+  } else {
+    rand = Math.random().toString(36).slice(2, 8).padEnd(6, "0").slice(0, 6);
   }
-
-  return matches;
+  return `dp_${ts}_${rand}`;
 }
 
-function mergeSortedUniqueEpisodes(a: number[], b: number[]): number[] {
-  const merged = new Set<number>();
-  for (const ep of a) {
-    if (typeof ep === "number" && Number.isFinite(ep)) merged.add(ep);
+async function readStoredDeletePlan(
+  kv: KVNamespace,
+  key: string
+): Promise<StoredDeletePlan | null> {
+  try {
+    const raw = await kv.get(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredDeletePlan;
+    if (!parsed || typeof parsed !== "object" || !parsed.planId || !parsed.plan) {
+      return null;
+    }
+    return parsed;
+  } catch (err) {
+    console.warn(`[MCP library_delete_anime] Failed to read stored delete plan (${key}):`, err);
+    return null;
   }
-  for (const ep of b) {
-    if (typeof ep === "number" && Number.isFinite(ep)) merged.add(ep);
-  }
-  return Array.from(merged).sort((x, y) => x - y);
+}
+
+async function deleteStoredDeletePlanKeys(
+  kv: KVNamespace,
+  stored: Pick<StoredDeletePlan, "planId" | "requestKey">
+): Promise<void> {
+  await Promise.all([
+    kv.delete(`${KV_KEYS.DELETE_PLAN_PREFIX}${stored.planId}`),
+    kv.delete(`${KV_KEYS.DELETE_PLAN_LATEST_PREFIX}${stored.requestKey}`),
+  ]);
 }
 
 async function buildSignedPlayUrl(
@@ -223,7 +230,11 @@ export function getDriveTools(): McpRegisteredTool[] {
           targetCid = existingSub.targetCid;
           targetPath =
             existingSub.targetPath ||
-            buildSeasonPath(config.anime_root_path, existingSub.officialTitle, existingSub.season);
+            buildAnimeSeasonPath(
+              config.anime_root_path,
+              existingSub.officialTitle,
+              existingSub.season
+            );
         } else {
           let officialTitle = animeName;
           let resolvedSeason = explicitSeason ?? extractExplicitSeason(animeName) ?? 1;
@@ -244,7 +255,7 @@ export function getDriveTools(): McpRegisteredTool[] {
               },
             };
           }
-          targetPath = buildSeasonPath(config.anime_root_path, officialTitle, resolvedSeason);
+          targetPath = buildAnimeSeasonPath(config.anime_root_path, officialTitle, resolvedSeason);
         }
       } else {
         if (config.magnet_root_cid && config.magnet_root_cid !== "0") {
@@ -279,9 +290,15 @@ export function getDriveTools(): McpRegisteredTool[] {
       ) {
         singleTaskInfo = await client.findTaskVideoFile(hashes[0], targetCid, magnetNames[0]);
         if (singleTaskInfo.status === "completed") {
-          cleanStats = await client.cleanJunkAndEmptyFolders(
-            singleTaskInfo.taskFolderCid || targetCid
-          );
+          const taskFolderCid = singleTaskInfo.taskFolderCid?.trim();
+          if (
+            taskFolderCid &&
+            taskFolderCid !== "0" &&
+            taskFolderCid !== targetCid &&
+            taskFolderCid !== rootCid
+          ) {
+            cleanStats = await client.cleanJunkAndEmptyFolders(taskFolderCid);
+          }
           if (singleTaskInfo.video?.pickcode) {
             playUrl = await buildSignedPlayUrl(
               singleTaskInfo.video,
@@ -458,23 +475,35 @@ export function getDriveTools(): McpRegisteredTool[] {
       const offsetArg = asOptionalFiniteNumber(args.episodeOffset);
       const explicitOffset = offsetArg !== undefined ? Math.trunc(offsetArg) : undefined;
 
-      if (!subscriptionId && !animeName) {
+      const subService = new SubscriptionService(ctx.env.CONFIG_KV);
+      const allSubs = await subService.getAllSubscriptions();
+      const resolution = resolveSubscriptionTarget(allSubs, {
+        subscriptionId,
+        animeName,
+        season: explicitSeason,
+      });
+      if (!resolution.ok) {
         return {
           isError: true,
           data: {
-            error: "INVALID_ARGUMENT",
-            message: "请提供 subscriptionId 或 animeName",
+            error: resolution.error,
+            message: resolution.message,
+          },
+        };
+      }
+      if (resolution.subscriptions.length > 1) {
+        return {
+          isError: true,
+          data: {
+            error: "AMBIGUOUS_SUBSCRIPTION",
+            message: "匹配到多个季度的订阅，请指定 season 或 subscriptionId",
           },
         };
       }
 
-      const subService = new SubscriptionService(ctx.env.CONFIG_KV);
-      const linkedSub = await subService.getSubscription(
-        subscriptionId || animeName!,
-        explicitSeason
-      );
+      const linkedSub = resolution.subscriptions[0];
 
-      let animeNameArg = animeName || linkedSub?.officialTitle || linkedSub?.animeName;
+      const animeNameArg = animeName || linkedSub?.officialTitle || linkedSub?.animeName;
       if (!animeNameArg) {
         return {
           isError: true,
@@ -517,31 +546,65 @@ export function getDriveTools(): McpRegisteredTool[] {
       );
 
       let syncedEpisodes: number[] | undefined;
+      let pendingOrganizeCount: number | undefined;
+      let scanSucceeded: boolean | undefined;
       if (linkedSub) {
-        const subTargetCid = explicitTargetCid;
-        if (subTargetCid && subTargetCid !== "0") {
+        const organizedCid = explicitTargetCid || organizeResult.targetCid;
+        scanSucceeded = false;
+        let scannedEpisodes: number[] | null = null;
+        if (organizedCid && organizedCid !== "0") {
           try {
-            const scanned = await client.scanSeasonEpisodes(subTargetCid, effectiveOffset);
-            syncedEpisodes = mergeSortedUniqueEpisodes(linkedSub.downloadedEpisodes, scanned);
+            scannedEpisodes = await client.scanSeasonEpisodes(
+              organizedCid,
+              effectiveOffset,
+              true
+            );
+            scanSucceeded = true;
           } catch (err) {
-            console.warn("[MCP library_organize] Failed to rescan season episodes:", err);
-            syncedEpisodes = linkedSub.downloadedEpisodes;
+            console.warn("[MCP library_organize] Strict season episode scan failed:", err);
           }
         }
-        const remainingPending = (linkedSub.pendingOrganize || []).filter(
-          (item) => item.failed === true
+        let offlineTasks: any[] = [];
+        try {
+          offlineTasks = await client.getOfflineTasks();
+        } catch (err) {
+          console.warn(
+            "[MCP library_organize] Failed to fetch offline tasks for reconciliation:",
+            err
+          );
+        }
+        syncedEpisodes =
+          scanSucceeded && scannedEpisodes
+            ? mergeSortedUniqueEpisodes(linkedSub.downloadedEpisodes, scannedEpisodes)
+            : linkedSub.downloadedEpisodes;
+        const remainingPending = reconcilePendingOrganizeAfterScan(
+          linkedSub.pendingOrganize || [],
+          { scanSucceeded, scannedEpisodes, offlineTasks }
         );
+        pendingOrganizeCount = remainingPending.length;
+
         await subService.updateSubscriptionProgress(linkedSub.id, {
-          ...(syncedEpisodes ? { downloadedEpisodes: syncedEpisodes } : {}),
+          downloadedEpisodes: syncedEpisodes,
           pendingOrganize: remainingPending,
+          ...(organizedCid &&
+          organizedCid !== "0" &&
+          (!linkedSub.targetCid || linkedSub.targetCid === "0")
+            ? { targetCid: organizedCid }
+            : {}),
         });
       }
 
       return {
         data: {
           ...organizeResult,
-          ...(linkedSub ? { subscriptionId: linkedSub.id } : {}),
-          ...(syncedEpisodes ? { downloadedEpisodes: syncedEpisodes } : {}),
+          ...(linkedSub
+            ? {
+                subscriptionId: linkedSub.id,
+                downloadedEpisodes: syncedEpisodes,
+                pendingOrganizeCount,
+                scanSucceeded,
+              }
+            : {}),
         },
       };
     },
@@ -551,13 +614,17 @@ export function getDriveTools(): McpRegisteredTool[] {
     definition: {
       name: "library_delete_anime",
       description:
-        "删除番剧 115 目录（移入回收站）、取消关联离线任务并移除追更订阅。强制两步确认：默认 confirm=false 仅执行 Dry-Run 预览，必须经用户明确确认后才可传 confirm=true。",
+        "删除番剧 115 目录（移入回收站）、取消关联离线任务并移除追更订阅。强制绑定预览计划的两步确认：默认 confirm=false 执行 Dry-Run 预览并持久化删除计划（返回 planId），经用户明确确认后携带 planId 与 confirm=true 执行；执行前会实时复核目标状态，若发生漂移将返回 PLAN_CHANGED 并中止删除。",
       inputSchema: {
         type: "object",
         properties: {
           animeName: { type: "string", description: "番剧名称。" },
           subscriptionId: { type: "string", description: "订阅 ID。" },
           season: { type: "integer", minimum: 1, description: "可选季数。" },
+          planId: {
+            type: "string",
+            description: "由 confirm=false 预览返回的删除计划 ID（确认执行时推荐传入以绑定计划）。",
+          },
           confirm: {
             type: "boolean",
             default: false,
@@ -573,17 +640,28 @@ export function getDriveTools(): McpRegisteredTool[] {
     handler: async (args, ctx) => {
       const subscriptionId = asOptionalString(args.subscriptionId);
       const animeName = asOptionalString(args.animeName);
+      const planIdArg = asOptionalString(args.planId);
       const seasonArg = asOptionalFiniteNumber(args.season);
       const explicitSeason =
         seasonArg !== undefined && seasonArg >= 1 ? Math.floor(seasonArg) : undefined;
       const confirm = args.confirm === true;
 
-      if (!subscriptionId && !animeName) {
+      if (!confirm && !subscriptionId && !animeName) {
         return {
           isError: true,
           data: {
             error: "INVALID_ARGUMENT",
             message: "请提供 subscriptionId 或 animeName",
+          },
+        };
+      }
+
+      if (confirm && !planIdArg && !subscriptionId && !animeName) {
+        return {
+          isError: true,
+          data: {
+            error: "INVALID_ARGUMENT",
+            message: "请提供 planId、subscriptionId 或 animeName",
           },
         };
       }
@@ -595,88 +673,215 @@ export function getDriveTools(): McpRegisteredTool[] {
         subService.getAllSubscriptions(),
       ]);
 
-      const matchedSubs = findAllMatchingSubscriptions(
-        allSubs,
-        subscriptionId,
-        animeName,
-        explicitSeason
-      );
-
-      const primarySub = matchedSubs[0];
-      const officialTitle = primarySub?.officialTitle || animeName || subscriptionId || "";
-      const resolvedSeason =
-        explicitSeason ??
-        primarySub?.season ??
-        (animeName ? extractExplicitSeason(animeName) ?? undefined : undefined);
-
-      // Mandatory Two-Step Guard: Dry-Run when confirm !== true
-      if (!confirm) {
-        let matchedOfflineTasksCount = 0;
-        if (config?.cookie) {
-          try {
-            const client = new U115Client(config.cookie);
-            const tasks = await client.getOfflineTasks();
-            const candidates: Array<string | undefined> = [animeName, officialTitle];
-            for (const s of matchedSubs) {
-              candidates.push(s.animeName, s.officialTitle, s.japaneseName);
-            }
-            matchedOfflineTasksCount = tasks.filter((t: any) =>
-              isTaskMatchingAnime(String(t?.name || ""), candidates, resolvedSeason)
-            ).length;
-          } catch (err) {
-            console.warn("[MCP library_delete_anime] Dry-run offline task inspection failed:", err);
-          }
-        }
-
-        return {
-          data: {
-            confirmed: false,
-            dryRun: true,
-            preview: {
-              officialTitle,
-              season: resolvedSeason ?? null,
-              matchedSubscriptions: matchedSubs.map((s) => ({
-                id: s.id,
-                officialTitle: s.officialTitle,
-                season: s.season,
-                targetPath: s.targetPath,
-                status: s.status,
-              })),
-              matchedOfflineTasksCount,
-              warning:
-                "Pass confirm: true only after explicit user approval to permanently move the 115 folder to recycle bin, cancel tasks, and remove subscriptions.",
-            },
-          },
-        };
-      }
-
       if (!config?.cookie) {
         return notAuthenticatedResult();
       }
 
       const client = new U115Client(config.cookie);
       const rootCid = config.anime_root_cid || "0";
-      const targetName = primarySub?.officialTitle || animeName || officialTitle;
-      const explicitCid =
-        matchedSubs.length === 1 && primarySub?.targetCid && primarySub.targetCid !== "0"
-          ? primarySub.targetCid
-          : undefined;
 
-      const deleteResult = await client.deleteAnimeAndTasks(targetName, rootCid, explicitCid);
+      // Mandatory Two-Step Guard: Dry-Run when confirm !== true
+      if (!confirm) {
+        const resolved = await resolveAnimeDeletePlan({
+          subscriptionId,
+          animeName,
+          season: explicitSeason,
+          allSubs,
+          rootCid,
+          rootPath: config.anime_root_path,
+          client,
+          kv: ctx.env.CONFIG_KV,
+        });
+        if (!resolved.ok) {
+          return {
+            isError: true,
+            data: {
+              error: resolved.error,
+              message: resolved.message,
+            },
+          };
+        }
+
+        const plan = resolved.plan;
+        const planId = generateDeletePlanId();
+        const request: StoredDeletePlan["request"] = {
+          ...(subscriptionId ? { subscriptionId } : {}),
+          ...(animeName ? { animeName } : {}),
+          ...(explicitSeason !== undefined ? { season: explicitSeason } : {}),
+        };
+        const requestKey = buildDeletePlanRequestKey(request);
+        const storedPlan: StoredDeletePlan = {
+          planId,
+          requestKey,
+          request,
+          plan,
+          createdAt: new Date().toISOString(),
+        };
+        const serialized = JSON.stringify(storedPlan);
+
+        await Promise.all([
+          ctx.env.CONFIG_KV.put(`${KV_KEYS.DELETE_PLAN_PREFIX}${planId}`, serialized, {
+            expirationTtl: DELETE_PLAN_TTL_SECONDS,
+          }),
+          ctx.env.CONFIG_KV.put(`${KV_KEYS.DELETE_PLAN_LATEST_PREFIX}${requestKey}`, serialized, {
+            expirationTtl: DELETE_PLAN_TTL_SECONDS,
+          }),
+        ]);
+
+        return {
+          data: {
+            confirmed: false,
+            dryRun: true,
+            preview: {
+              planId,
+              officialTitle: plan.officialTitle,
+              season: plan.season,
+              targetFolderCid: plan.folderCid,
+              targetFolderPath: plan.folderPath,
+              targetFolderScope: plan.folderScope,
+              matchedTaskHashes: plan.taskHashes,
+              matchedOfflineTasksCount: plan.taskHashes.length,
+              matchedOfflineTasks: plan.taskSummaries,
+              matchedSubscriptionIds: plan.subscriptionIds,
+              matchedSubscriptions: plan.subscriptions,
+              warning:
+                "Pass confirm: true (with planId) only after explicit user approval to permanently move the previewed 115 folder to recycle bin, cancel the previewed tasks, and remove the previewed subscriptions.",
+            },
+          },
+        };
+      }
+
+      // Confirmed Execution: resolve bound preview plan from KV
+      let storedPlan: StoredDeletePlan | null = null;
+      if (planIdArg) {
+        storedPlan = await readStoredDeletePlan(
+          ctx.env.CONFIG_KV,
+          `${KV_KEYS.DELETE_PLAN_PREFIX}${planIdArg}`
+        );
+        if (!storedPlan) {
+          return {
+            isError: true,
+            data: {
+              error: "PREVIEW_REQUIRED",
+              message: "未找到对应的删除预览计划或计划已过期，请先执行 confirm=false 重新预览。",
+            },
+          };
+        }
+
+        const subscriptionIdMismatch =
+          subscriptionId !== undefined && subscriptionId !== storedPlan.request.subscriptionId;
+        const animeNameMismatch =
+          animeName !== undefined &&
+          animeName.toLowerCase() !== storedPlan.request.animeName?.toLowerCase();
+        const seasonMismatch =
+          explicitSeason !== undefined && explicitSeason !== storedPlan.request.season;
+
+        if (subscriptionIdMismatch || animeNameMismatch || seasonMismatch) {
+          return {
+            isError: true,
+            data: {
+              error: "PLAN_MISMATCH",
+              message: "确认参数与预览计划不一致，请重新预览确认。",
+            },
+          };
+        }
+      } else {
+        const requestKey = buildDeletePlanRequestKey({
+          subscriptionId,
+          animeName,
+          season: explicitSeason,
+        });
+        storedPlan = await readStoredDeletePlan(
+          ctx.env.CONFIG_KV,
+          `${KV_KEYS.DELETE_PLAN_LATEST_PREFIX}${requestKey}`
+        );
+        if (!storedPlan) {
+          return {
+            isError: true,
+            data: {
+              error: "PREVIEW_REQUIRED",
+              message: "请先执行 confirm=false 预览删除范围，确认后再执行 confirm=true。",
+            },
+          };
+        }
+      }
+
+      // Live Drift Check before mutating anything
+      const liveResolved = await resolveAnimeDeletePlan({
+        subscriptionId: storedPlan.request.subscriptionId,
+        animeName: storedPlan.request.animeName,
+        season: storedPlan.request.season,
+        allSubs,
+        rootCid,
+        rootPath: config.anime_root_path,
+        client,
+        kv: ctx.env.CONFIG_KV,
+      });
+      if (!liveResolved.ok) {
+        await deleteStoredDeletePlanKeys(ctx.env.CONFIG_KV, storedPlan);
+        return {
+          isError: true,
+          data: {
+            error: liveResolved.error,
+            message: liveResolved.message,
+          },
+        };
+      }
+      if (!areDeletePlansEqual(storedPlan.plan, liveResolved.plan)) {
+        await deleteStoredDeletePlanKeys(ctx.env.CONFIG_KV, storedPlan);
+        return {
+          isError: true,
+          data: {
+            error: "PLAN_CHANGED",
+            message:
+              "删除目标状态自预览后已发生变化，已中止删除，请重新执行 confirm=false 预览确认。",
+            previewedPlan: storedPlan.plan,
+            currentPlan: liveResolved.plan,
+          },
+        };
+      }
+
+      // Execute ONLY the exact targets approved in storedPlan.plan
+      const plan = storedPlan.plan;
+
+      let deletedTasksCount = 0;
+      let deletedTaskHashes: string[] = [];
+      if (plan.taskHashes.length > 0) {
+        const tasksDeleted = await client.deleteOfflineTasks(plan.taskHashes, true);
+        if (tasksDeleted) {
+          deletedTasksCount = plan.taskHashes.length;
+          deletedTaskHashes = [...plan.taskHashes];
+        }
+      }
+
+      let deletedFolder = false;
+      if (plan.folderCid && plan.folderCid !== "0") {
+        deletedFolder = await client.deleteFiles([plan.folderCid]);
+      }
 
       let removedSubscriptionsCount = 0;
-      for (const s of matchedSubs) {
-        const ok = await subService.removeSubscription(s.id);
-        if (ok) removedSubscriptionsCount += 1;
+      const removedSubscriptionIds: string[] = [];
+      for (const subId of plan.subscriptionIds) {
+        if (await subService.removeSubscription(subId)) {
+          removedSubscriptionsCount += 1;
+          removedSubscriptionIds.push(subId);
+        }
       }
+
+      await deleteStoredDeletePlanKeys(ctx.env.CONFIG_KV, storedPlan);
 
       return {
         data: {
           confirmed: true,
-          deletedFolder: deleteResult.deletedFolder,
-          deletedTasksCount: deleteResult.deletedTasksCount,
+          planId: storedPlan.planId,
+          deletedFolder,
+          deletedFolderCid: deletedFolder ? plan.folderCid : null,
+          deletedTasksCount,
+          deletedTaskHashes,
           removedSubscriptionsCount,
-          officialTitle: deleteResult.officialTitle,
+          removedSubscriptionIds,
+          officialTitle: plan.officialTitle,
+          season: plan.season,
         },
       };
     },

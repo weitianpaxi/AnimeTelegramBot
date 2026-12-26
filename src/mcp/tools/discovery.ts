@@ -1,5 +1,4 @@
 import type {
-  AnimeSubscription,
   CandidateFitEvaluation,
   McpRegisteredTool,
   SourceType,
@@ -8,7 +7,9 @@ import { AgentProfileService, evaluateAnimeCandidate, rankClustersForProfile } f
 import { searchAnimeResources } from "../../services/aggregator";
 import { BangumiService } from "../../services/bangumi";
 import { ReleaseClusterService } from "../../services/cluster";
+import { findSubscriptionForCatalogItem } from "../../services/libraryRules";
 import { SubscriptionService } from "../../services/subscription";
+import { extractExplicitSeason } from "../../services/u115/organize";
 import { formatBytes } from "../../utils/parser";
 
 const VALID_SOURCES: ReadonlySet<SourceType> = new Set(["auto", "mikan", "dmhy"]);
@@ -18,32 +19,6 @@ const VALID_SORTS: ReadonlySet<"score" | "heat" | "rank" | "match"> = new Set([
   "rank",
   "match",
 ]);
-
-function findMatchingSubscription(
-  subs: AnimeSubscription[],
-  subjectId?: number,
-  titles: Array<string | undefined> = []
-): AnimeSubscription | undefined {
-  if (typeof subjectId === "number" && Number.isFinite(subjectId) && subjectId > 0) {
-    const byId = subs.find((s) => s.subjectId === subjectId);
-    if (byId) return byId;
-  }
-
-  const normalizedTitles = new Set(
-    titles
-      .filter((t): t is string => typeof t === "string")
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean)
-  );
-  if (normalizedTitles.size === 0) return undefined;
-
-  return subs.find((s) => {
-    const candidates = [s.officialTitle, s.animeName, s.japaneseName];
-    return candidates.some(
-      (c) => typeof c === "string" && normalizedTitles.has(c.trim().toLowerCase())
-    );
-  });
-}
 
 function asOptionalFiniteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
@@ -123,11 +98,14 @@ export function getDiscoveryTools(): McpRegisteredTool[] {
               return typeof item.score === "number" && item.score >= minScore;
             })
             .map((item) => {
-              const matchedSub = findMatchingSubscription(allSubs, item.subjectId, [
-                item.officialTitle,
-                item.nameCn,
-                item.name,
-              ]);
+              const matchedSub = findSubscriptionForCatalogItem(allSubs, {
+                subjectId: item.subjectId,
+                season:
+                  extractExplicitSeason(item.officialTitle) ??
+                  extractExplicitSeason(item.name) ??
+                  undefined,
+                titles: [item.officialTitle, item.nameCn, item.name],
+              });
               const alreadySubscribed = Boolean(matchedSub);
               const profileFit: CandidateFitEvaluation | undefined = profile
                 ? evaluateAnimeCandidate(
@@ -268,11 +246,11 @@ export function getDiscoveryTools(): McpRegisteredTool[] {
       ]);
 
       const items = discovered.map((item) => {
-        const matchedSub = findMatchingSubscription(allSubs, item.subjectId, [
-          item.officialTitle,
-          item.nameCn,
-          item.name,
-        ]);
+        const matchedSub = findSubscriptionForCatalogItem(allSubs, {
+          subjectId: item.subjectId,
+          season: item.season,
+          titles: [item.officialTitle, item.nameCn, item.name],
+        });
         const profileFit = profile
           ? evaluateAnimeCandidate(
               {
@@ -393,11 +371,11 @@ export function getDiscoveryTools(): McpRegisteredTool[] {
         profile
       );
 
-      const matchedSub = findMatchingSubscription(allSubs, detail.subjectId, [
-        detail.officialTitle,
-        detail.nameCn,
-        detail.name,
-      ]);
+      const matchedSub = findSubscriptionForCatalogItem(allSubs, {
+        subjectId: detail.subjectId,
+        season: detail.season,
+        titles: [detail.officialTitle, detail.nameCn, detail.name],
+      });
 
       return {
         data: {

@@ -8,6 +8,11 @@ import type {
 } from "../../types";
 import { AgentProfileService } from "../../services/agentProfile";
 import { BangumiService } from "../../services/bangumi";
+import {
+  buildAnimeSeasonPath,
+  mergeSortedUniqueEpisodes,
+  resolveSubscriptionTarget,
+} from "../../services/libraryRules";
 import { SubscriptionScheduler } from "../../services/scheduler";
 import { StorageService } from "../../services/storage";
 import { SubscriptionService, computeWeekdayFromDate } from "../../services/subscription";
@@ -16,7 +21,7 @@ import {
   formatWeekdayLabel,
   getShanghaiDateParts,
 } from "../../services/subscriptionDigest";
-import { U115Client, sanitizeDriveName } from "../../services/u115";
+import { U115Client } from "../../services/u115";
 import { extractExplicitSeason } from "../../services/u115/organize";
 
 const VALID_QUALITIES: ReadonlySet<QualityPreference> = new Set([
@@ -47,28 +52,6 @@ function asOptionalString(value: unknown): string | undefined {
 
 function asOptionalFiniteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function buildSeasonPath(
-  rootPath: string | undefined,
-  officialTitle: string,
-  season: number
-): string {
-  const safeRoot = (rootPath || "/").trim().replace(/\/+$/, "");
-  const folderName = sanitizeDriveName(officialTitle) || officialTitle;
-  const seasonLabel = `Season ${String(season).padStart(2, "0")}`;
-  return safeRoot ? `${safeRoot}/${folderName}/${seasonLabel}` : `/${folderName}/${seasonLabel}`;
-}
-
-function mergeSortedUniqueEpisodes(a: number[], b: number[]): number[] {
-  const merged = new Set<number>();
-  for (const ep of a) {
-    if (typeof ep === "number" && Number.isFinite(ep)) merged.add(ep);
-  }
-  for (const ep of b) {
-    if (typeof ep === "number" && Number.isFinite(ep)) merged.add(ep);
-  }
-  return Array.from(merged).sort((x, y) => x - y);
 }
 
 export function getSubscriptionTools(): McpRegisteredTool[] {
@@ -341,7 +324,7 @@ export function getSubscriptionTools(): McpRegisteredTool[] {
         };
       }
 
-      const targetPath = buildSeasonPath(config.anime_root_path, officialTitle, resolvedSeason);
+      const targetPath = buildAnimeSeasonPath(config.anime_root_path, officialTitle, resolvedSeason);
 
       let downloadedEpisodes = existing?.downloadedEpisodes ? [...existing.downloadedEpisodes] : [];
       if (args.syncFromDrive !== false) {
@@ -383,15 +366,34 @@ export function getSubscriptionTools(): McpRegisteredTool[] {
       });
 
       if (args.checkNow === true) {
-        const checkResult = await SubscriptionScheduler.runCheck(ctx.env, undefined, {
+        const outcome = await SubscriptionScheduler.runCheckDetailed(ctx.env, undefined, {
           subscriptionId: saved.id,
           suppressSummaryMessage: true,
         });
         const refreshed = (await subService.getSubscription(saved.id)) || saved;
+        if (!outcome.authOk) {
+          return {
+            data: {
+              subscription: refreshed,
+              saved: true,
+              initialCheckRan: false,
+              checkSkipped: true,
+              checkError: {
+                error: outcome.authError || "115_NOT_AUTHENTICATED",
+                message:
+                  outcome.authMessage || "订阅已保存，但因 115 认证失败未执行首次巡检",
+              },
+              checkResult: outcome.result,
+            },
+          };
+        }
         return {
           data: {
             subscription: refreshed,
-            checkResult,
+            saved: true,
+            initialCheckRan: true,
+            checkSkipped: false,
+            checkResult: outcome.result,
           },
         };
       }
@@ -455,28 +457,42 @@ export function getSubscriptionTools(): McpRegisteredTool[] {
       const seasonArg = asOptionalFiniteNumber(args.season);
       const season = seasonArg !== undefined && seasonArg >= 1 ? Math.floor(seasonArg) : undefined;
 
-      const lookupKey = subscriptionId || animeName;
-      if (!lookupKey) {
+      const subService = new SubscriptionService(ctx.env.CONFIG_KV);
+      const allSubs = await subService.getAllSubscriptions();
+      const resolution = resolveSubscriptionTarget(allSubs, {
+        subscriptionId,
+        animeName,
+        season,
+      });
+      if (!resolution.ok) {
         return {
           isError: true,
           data: {
-            error: "INVALID_ARGUMENT",
-            message: "请提供 subscriptionId 或 animeName",
+            error: resolution.error,
+            message: resolution.message,
           },
         };
       }
-
-      const subService = new SubscriptionService(ctx.env.CONFIG_KV);
-      const existing = await subService.getSubscription(lookupKey, season);
-      if (!existing) {
+      if (resolution.subscriptions.length === 0) {
         return {
           isError: true,
           data: {
             error: "NOT_FOUND",
-            message: `未找到匹配的订阅: ${lookupKey}`,
+            message: `未找到匹配的订阅: ${subscriptionId || animeName}`,
           },
         };
       }
+      if (resolution.subscriptions.length > 1) {
+        return {
+          isError: true,
+          data: {
+            error: "AMBIGUOUS_SUBSCRIPTION",
+            message: "匹配到多个季度的订阅，请提供 season 或 subscriptionId",
+          },
+        };
+      }
+
+      const existing = resolution.subscriptions[0];
 
       const patch: Partial<AnimeSubscription> = {};
 
@@ -585,27 +601,40 @@ export function getSubscriptionTools(): McpRegisteredTool[] {
       const seasonArg = asOptionalFiniteNumber(args.season);
       const season = seasonArg !== undefined && seasonArg >= 1 ? Math.floor(seasonArg) : undefined;
 
-      const lookupKey = subscriptionId || animeName;
-      if (!lookupKey) {
+      const subService = new SubscriptionService(ctx.env.CONFIG_KV);
+      const allSubs = await subService.getAllSubscriptions();
+      const resolution = resolveSubscriptionTarget(allSubs, {
+        subscriptionId,
+        animeName,
+        season,
+      });
+      if (!resolution.ok) {
         return {
           isError: true,
           data: {
-            error: "INVALID_ARGUMENT",
-            message: "请提供 subscriptionId 或 animeName",
+            error: resolution.error,
+            message: resolution.message,
           },
         };
       }
-
-      const subService = new SubscriptionService(ctx.env.CONFIG_KV);
-      const existing = await subService.getSubscription(lookupKey, season);
-      if (!existing) {
+      if (resolution.subscriptions.length === 0) {
         return {
           data: {
             removed: false,
           },
         };
       }
+      if (resolution.subscriptions.length > 1) {
+        return {
+          isError: true,
+          data: {
+            error: "AMBIGUOUS_SUBSCRIPTION",
+            message: "匹配到多个季度的订阅，请提供 season 或 subscriptionId",
+          },
+        };
+      }
 
+      const existing = resolution.subscriptions[0];
       const removed = await subService.removeSubscription(existing.id);
       return {
         data: {
@@ -655,14 +684,26 @@ export function getSubscriptionTools(): McpRegisteredTool[] {
           ? Math.floor(maxSubrequestsArg)
           : undefined;
 
-      const checkResult = await SubscriptionScheduler.runCheck(ctx.env, undefined, {
+      const outcome = await SubscriptionScheduler.runCheckDetailed(ctx.env, undefined, {
         subscriptionId,
         suppressSummaryMessage: !notifyTelegram,
         maxSubrequests,
       });
 
+      if (!outcome.authOk) {
+        return {
+          isError: true,
+          data: {
+            error: outcome.authError || "115_NOT_AUTHENTICATED",
+            message: outcome.authMessage || "115 认证不可用，未能执行追更巡检",
+            skipped: true,
+            checkResult: outcome.result,
+          },
+        };
+      }
+
       return {
-        data: checkResult,
+        data: outcome.result,
       };
     },
   };

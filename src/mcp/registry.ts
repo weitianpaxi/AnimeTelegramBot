@@ -8,6 +8,7 @@ import { getDiscoveryTools } from "./tools/discovery";
 import { getDriveTools } from "./tools/drive";
 import { getProfileTools } from "./tools/profile";
 import { getSubscriptionTools } from "./tools/subscriptions";
+import { validateToolArguments } from "./validator";
 
 let cachedTools: McpRegisteredTool[] | null = null;
 let cachedToolMap: Map<string, McpRegisteredTool> | null = null;
@@ -43,6 +44,20 @@ export async function callMcpTool(
   const tool = ensureRegistry().toolMap.get(name);
   if (!tool) {
     return { found: false };
+  }
+  const validation = validateToolArguments(tool.definition.inputSchema, args);
+  if (!validation.valid) {
+    return {
+      found: true,
+      result: {
+        isError: true,
+        data: {
+          error: "INVALID_ARGUMENT",
+          message: `参数校验失败 (${name}): ${validation.errors.join("; ")}`,
+          details: validation.errors,
+        },
+      },
+    };
   }
   const result = await tool.handler(args, ctx);
   return { found: true, result };

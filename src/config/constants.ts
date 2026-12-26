@@ -50,6 +50,8 @@ export const KV_KEYS = {
   SUB_WIZARD_PREFIX: "sub_wiz:",
   LOGIN_SESSION_PREFIX: "login_session:",
   PENDING_MAGNET_PREFIX: "pending_mag:",
+  DELETE_PLAN_PREFIX: "del_plan:",
+  DELETE_PLAN_LATEST_PREFIX: "del_plan_latest:",
   DEFAULT_SESSION_TTL: 300, // 5 minutes
 } as const;
 

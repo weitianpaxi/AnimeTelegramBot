@@ -87,7 +87,7 @@ function makeSub(overrides: Partial<AnimeSubscription> = {}): AnimeSubscription 
     japaneseName: "葬送のフリーレン 第2期",
     season: 2,
     targetCid: "2002",
-    targetPath: "/Anime/葬送的芙莉莲 第二季/Season 02",
+    targetPath: "/Anime/葬送的芙莉莲 第二季/Season 2",
     downloadedEpisodes: [1, 2],
     totalEps: 12,
     source: "auto",
@@ -1698,6 +1698,991 @@ describe("Remote MCP Server (/mcp) & Tool Suite", () => {
 
       const unknown = await rpcCall(env, "prompts/get", { name: "no_such_prompt" });
       expect(unknown.json.error.code).toBe(-32602);
+    });
+  });
+
+  describe("6. PR #1 Review Regressions (R1-R7, A2, Warm Digest Cache)", () => {
+    it("R1: library_delete_anime enforces bound preview plans, exact IDs, no parent fallback, drift detection, and ambiguity rejection", async () => {
+      const hashS1 = "1111111111111111111111111111111111111111";
+      const hashS2 = "2222222222222222222222222222222222222222";
+      const hashS2Extra = "3333333333333333333333333333333333333333";
+
+      // --- Case 1: Unsubscribed S2 missing on drive (only Season 1 + S1 task exist) -> NO parent fallback, ZERO deletes ---
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, { config: makeConfig(), subscriptions: [] });
+        const env = createEnv(kv);
+
+        const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+          const u = String(url);
+          if (u === API_ENDPOINTS.BANGUMI_SEARCH) {
+            return jsonHttpResponse({ data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+            const cid = new URL(u).searchParams.get("cid");
+            if (cid === "1000") {
+              return jsonHttpResponse({ state: true, count: 1, data: [{ cid: "2000", n: "Example" }] });
+            }
+            if (cid === "2000") {
+              return jsonHttpResponse({ state: true, count: 1, data: [{ cid: "2001", n: "Season 1" }] });
+            }
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+            return jsonHttpResponse({
+              state: true,
+              count: 1,
+              page_count: 1,
+              tasks: [{ info_hash: hashS1, name: "[Sub] Example S01E01.mkv", status: 2 }],
+            });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES_DELETE) || u.startsWith(API_ENDPOINTS.U115_OFFLINE_DEL)) {
+            throw new Error(`Destructive endpoint must NOT be called when nothing matches: ${u}`);
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        });
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        const dry = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 2,
+          confirm: false,
+        });
+        expect(dry.result.isError).toBeFalsy();
+        expect(dry.data.dryRun).toBe(true);
+        expect(dry.data.preview.targetFolderCid).toBeNull();
+        expect(dry.data.preview.targetFolderScope).toBe("none");
+        expect(dry.data.preview.matchedTaskHashes).toEqual([]);
+        expect(dry.data.preview.matchedOfflineTasksCount).toBe(0);
+        expect(typeof dry.data.preview.planId).toBe("string");
+        expect(dry.data.preview.planId.length).toBeGreaterThan(0);
+
+        const cfm = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 2,
+          planId: dry.data.preview.planId,
+          confirm: true,
+        });
+        expect(cfm.result.isError).toBeFalsy();
+        expect(cfm.data.confirmed).toBe(true);
+        expect(cfm.data.deletedFolder).toBe(false);
+        expect(cfm.data.deletedTasksCount).toBe(0);
+
+        const calledUrls = getAllCalledUrls(fetchMock);
+        expect(calledUrls.some((u) => u.startsWith(API_ENDPOINTS.U115_FILES_DELETE))).toBe(false);
+        expect(calledUrls.some((u) => u.startsWith(API_ENDPOINTS.U115_OFFLINE_DEL))).toBe(false);
+      }
+
+      // --- Case 2: Both Season 1 & Season 2 + S1 & S2 tasks -> confirm deletes ONLY fid[0]=2002 and hash[0]=hashS2 ---
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, { config: makeConfig(), subscriptions: [] });
+        const env = createEnv(kv);
+
+        const fileDeleteBodies: string[] = [];
+        const offlineDeleteBodies: string[] = [];
+
+        global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+          const u = String(url);
+          if (u === API_ENDPOINTS.BANGUMI_SEARCH) {
+            return jsonHttpResponse({ data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+            const cid = new URL(u).searchParams.get("cid");
+            if (cid === "1000") {
+              return jsonHttpResponse({ state: true, count: 1, data: [{ cid: "2000", n: "Example" }] });
+            }
+            if (cid === "2000") {
+              return jsonHttpResponse({
+                state: true,
+                count: 2,
+                data: [
+                  { cid: "2001", n: "Season 1" },
+                  { cid: "2002", n: "Season 2" },
+                ],
+              });
+            }
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+            return jsonHttpResponse({
+              state: true,
+              count: 2,
+              page_count: 1,
+              tasks: [
+                { info_hash: hashS1, name: "[Sub] Example S01E01.mkv", status: 2 },
+                { info_hash: hashS2, name: "[Sub] Example S02E01.mkv", status: 2 },
+              ],
+            });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES_DELETE)) {
+            fileDeleteBodies.push(String(init?.body || ""));
+            return jsonHttpResponse({ state: true });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_DEL)) {
+            offlineDeleteBodies.push(String(init?.body || ""));
+            return jsonHttpResponse({ state: true });
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        }) as unknown as typeof fetch;
+
+        const dry = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 2,
+          confirm: false,
+        });
+        expect(dry.result.isError).toBeFalsy();
+        expect(dry.data.preview.targetFolderCid).toBe("2002");
+        expect(dry.data.preview.targetFolderScope).toBe("season");
+        expect(dry.data.preview.matchedTaskHashes).toEqual([hashS2]);
+
+        const mismatchTitle = await callTool(env, "library_delete_anime", {
+          animeName: "WrongTitle",
+          season: 2,
+          planId: dry.data.preview.planId,
+          confirm: true,
+        });
+        expect(mismatchTitle.result.isError).toBe(true);
+        expect(mismatchTitle.data.error).toBe("PLAN_MISMATCH");
+
+        const mismatchSeason = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 1,
+          planId: dry.data.preview.planId,
+          confirm: true,
+        });
+        expect(mismatchSeason.result.isError).toBe(true);
+        expect(mismatchSeason.data.error).toBe("PLAN_MISMATCH");
+        expect(fileDeleteBodies).toHaveLength(0);
+        expect(offlineDeleteBodies).toHaveLength(0);
+
+        // Confirm with { planId, confirm: true } alone executes the exact bound plan cleanly
+        const cfm = await callTool(env, "library_delete_anime", {
+          planId: dry.data.preview.planId,
+          confirm: true,
+        });
+        expect(cfm.result.isError).toBeFalsy();
+        expect(cfm.data.deletedFolder).toBe(true);
+        expect(cfm.data.deletedFolderCid).toBe("2002");
+        expect(cfm.data.deletedTaskHashes).toEqual([hashS2]);
+
+        expect(fileDeleteBodies).toHaveLength(1);
+        const fileDeleteParams = new URLSearchParams(fileDeleteBodies[0]);
+        expect(fileDeleteParams.get("fid[0]")).toBe("2002");
+        expect(fileDeleteParams.get("fid[1]")).toBeNull();
+        expect(fileDeleteBodies[0]).not.toContain("2000");
+        expect(fileDeleteBodies[0]).not.toContain("2001");
+
+        expect(offlineDeleteBodies).toHaveLength(1);
+        const offlineDeleteParams = new URLSearchParams(offlineDeleteBodies[0]);
+        expect(offlineDeleteParams.get("hash[0]")).toBe(hashS2);
+        expect(offlineDeleteParams.get("hash[1]")).toBeNull();
+        expect(offlineDeleteBodies[0]).not.toContain(hashS1);
+      }
+
+      // --- Case 3 (PLAN_CHANGED), Case 4 (PREVIEW_REQUIRED), Case 5 (AMBIGUOUS_TARGET) ---
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, { config: makeConfig(), subscriptions: [] });
+        const env = createEnv(kv);
+
+        let extraTaskAppeared = false;
+        const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+          const u = String(url);
+          if (u === API_ENDPOINTS.BANGUMI_SEARCH) {
+            return jsonHttpResponse({ data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+            const cid = new URL(u).searchParams.get("cid");
+            if (cid === "1000") {
+              return jsonHttpResponse({ state: true, count: 1, data: [{ cid: "2000", n: "Example" }] });
+            }
+            if (cid === "2000") {
+              return jsonHttpResponse({
+                state: true,
+                count: 2,
+                data: [
+                  { cid: "2001", n: "Season 1" },
+                  { cid: "2002", n: "Season 2" },
+                ],
+              });
+            }
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+            const tasks = [{ info_hash: hashS2, name: "[Sub] Example S02E01.mkv", status: 2 }];
+            if (extraTaskAppeared) {
+              tasks.push({ info_hash: hashS2Extra, name: "[Sub] Example S02E02.mkv", status: 1 });
+            }
+            return jsonHttpResponse({ state: true, count: tasks.length, page_count: 1, tasks });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES_DELETE) || u.startsWith(API_ENDPOINTS.U115_OFFLINE_DEL)) {
+            throw new Error(`Destructive call must NOT happen: ${u}`);
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        });
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        // Case 4: direct confirm=true without prior preview -> PREVIEW_REQUIRED
+        const directConfirm = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 2,
+          confirm: true,
+        });
+        expect(directConfirm.result.isError).toBe(true);
+        expect(directConfirm.data.error).toBe("PREVIEW_REQUIRED");
+
+        // Case 5: ambiguous multi-season target without season/subscriptionId -> AMBIGUOUS_TARGET
+        const ambiguous = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          confirm: false,
+        });
+        expect(ambiguous.result.isError).toBe(true);
+        expect(ambiguous.data.error).toBe("AMBIGUOUS_TARGET");
+
+        // Case 3: preview then state drift before confirm -> PLAN_CHANGED
+        const preview = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 2,
+          confirm: false,
+        });
+        expect(preview.result.isError).toBeFalsy();
+        extraTaskAppeared = true;
+
+        const drifted = await callTool(env, "library_delete_anime", {
+          animeName: "Example",
+          season: 2,
+          planId: preview.data.preview.planId,
+          confirm: true,
+        });
+        expect(drifted.result.isError).toBe(true);
+        expect(drifted.data.error).toBe("PLAN_CHANGED");
+
+        const calledUrls = getAllCalledUrls(fetchMock);
+        expect(calledUrls.some((u) => u.startsWith(API_ENDPOINTS.U115_FILES_DELETE))).toBe(false);
+        expect(calledUrls.some((u) => u.startsWith(API_ENDPOINTS.U115_OFFLINE_DEL))).toBe(false);
+      }
+    });
+
+    it("R2: download_episodes never cleans shared targetCid when single-file download lands directly in targetCid", async () => {
+      const { kv } = createMockKv();
+      await seedKv(kv, {
+        config: makeConfig(),
+        subscriptions: [makeSub({ id: "sub_single", targetCid: "2002" })],
+      });
+      const env = createEnv(kv);
+
+      const singleHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_ADD)) {
+          return jsonHttpResponse({
+            state: true,
+            result: [{ state: true, info_hash: singleHash }],
+          });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+          return jsonHttpResponse({
+            state: true,
+            count: 1,
+            page_count: 1,
+            tasks: [
+              {
+                info_hash: singleHash,
+                name: "Example S02E01.mkv",
+                status: 2,
+                percentDone: 100,
+                file_id: "vid_single_1",
+              },
+            ],
+          });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+          const cid = new URL(u).searchParams.get("cid");
+          // file_id is a file (not a folder), so listing it yields [] -> falls back to targetCid "2002"
+          if (cid === "vid_single_1") {
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (cid === "2002") {
+            return jsonHttpResponse({
+              state: true,
+              count: 3,
+              data: [
+                { fid: "vid_single_1", n: "Example S02E01.mkv", pc: "PC_SINGLE_01", s: 900_000_000 },
+                { fid: "nfo_1", n: "S02E01.nfo", pc: "PC_NFO", s: 2048 },
+                { fid: "jpg_1", n: "poster.jpg", pc: "PC_JPG", s: 120_000 },
+              ],
+            });
+          }
+          return jsonHttpResponse({ state: true, count: 0, data: [] });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_FILES_DELETE)) {
+          throw new Error("U115_FILES_DELETE must NEVER be called for shared targetCid single-file downloads");
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result, data } = await callTool(env, "download_episodes", {
+        magnets: [`magnet:?xt=urn:btih:${singleHash}&dn=Example%20S02E01.mkv`],
+        targetMode: "anime",
+        animeName: "葬送的芙莉莲 第二季",
+        season: 2,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(data.singleTaskInfo.status).toBe("completed");
+      expect(data.singleTaskInfo.taskFolderCid).toBeUndefined();
+      expect(data.cleanStats).toBeUndefined();
+      expect(data.playUrl).toBeTruthy();
+
+      const playUrl = new URL(data.playUrl);
+      expect(playUrl.hostname).toBe(TEST_PLAY_DOMAIN);
+      expect(playUrl.pathname).toBe("/play");
+      expect(playUrl.searchParams.get("p")).toBe("PC_SINGLE_01");
+      expect(
+        await verifyStreamToken("PC_SINGLE_01", playUrl.searchParams.get("sign")!, TEST_STREAM_SECRET)
+      ).toBe(true);
+      expect(getAllCalledUrls(fetchMock).some((u) => u.startsWith(API_ENDPOINTS.U115_FILES_DELETE))).toBe(false);
+    });
+
+    it("R3: subscriptionId is authoritative across library_delete_anime, subscription_update, and library_organize", async () => {
+      const { kv } = createMockKv();
+      const sub1 = makeSub({
+        id: "sub_1",
+        animeName: "Example",
+        officialTitle: "Example",
+        season: 1,
+        targetCid: "2001",
+        targetPath: "/Anime/Example/Season 1",
+        status: "active",
+      });
+      const sub2 = makeSub({
+        id: "sub_2",
+        animeName: "Example",
+        officialTitle: "Example",
+        season: 2,
+        targetCid: "2002",
+        targetPath: "/Anime/Example/Season 2",
+        status: "active",
+      });
+      await seedKv(kv, { config: makeConfig(), subscriptions: [sub1, sub2] });
+      const env = createEnv(kv);
+
+      const fileDeleteBodies: string[] = [];
+      const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(url);
+        if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+          return jsonHttpResponse({ state: true, count: 0, page_count: 1, tasks: [] });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_FILES_DELETE)) {
+          fileDeleteBodies.push(String(init?.body || ""));
+          return jsonHttpResponse({ state: true });
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      // 1. Mismatched animeName or season and stale subscriptionId rejected by library_delete_anime
+      const delBadTitle = await callTool(env, "library_delete_anime", {
+        subscriptionId: "sub_2",
+        animeName: "WrongTitle",
+      });
+      expect(delBadTitle.result.isError).toBe(true);
+      expect(delBadTitle.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const delBadSeason = await callTool(env, "library_delete_anime", {
+        subscriptionId: "sub_2",
+        season: 1,
+      });
+      expect(delBadSeason.result.isError).toBe(true);
+      expect(delBadSeason.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const delStale = await callTool(env, "library_delete_anime", {
+        subscriptionId: "sub_stale",
+        animeName: "Example",
+      });
+      expect(delStale.result.isError).toBe(true);
+      expect(delStale.data.error).toBe("NOT_FOUND");
+
+      // 2. subscription_update & library_organize reject stale/mismatched subscriptionId with zero mutations
+      const putCallsBefore = (kv.put as ReturnType<typeof vi.fn>).mock.calls.length;
+      const fetchCallsBefore = fetchMock.mock.calls.length;
+
+      const updStale = await callTool(env, "subscription_update", {
+        subscriptionId: "sub_stale",
+        animeName: "Example",
+        status: "paused",
+      });
+      expect(updStale.result.isError).toBe(true);
+      expect(updStale.data.error).toBe("NOT_FOUND");
+
+      const updMismatchTitle = await callTool(env, "subscription_update", {
+        subscriptionId: "sub_2",
+        animeName: "WrongTitle",
+        status: "paused",
+      });
+      expect(updMismatchTitle.result.isError).toBe(true);
+      expect(updMismatchTitle.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const updMismatchSeason = await callTool(env, "subscription_update", {
+        subscriptionId: "sub_2",
+        season: 1,
+        status: "paused",
+      });
+      expect(updMismatchSeason.result.isError).toBe(true);
+      expect(updMismatchSeason.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const orgStale = await callTool(env, "library_organize", {
+        subscriptionId: "sub_stale",
+        animeName: "Example",
+      });
+      expect(orgStale.result.isError).toBe(true);
+      expect(orgStale.data.error).toBe("NOT_FOUND");
+
+      const orgMismatch = await callTool(env, "library_organize", {
+        subscriptionId: "sub_2",
+        animeName: "WrongTitle",
+      });
+      expect(orgMismatch.result.isError).toBe(true);
+      expect(orgMismatch.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const orgMismatchSeason = await callTool(env, "library_organize", {
+        subscriptionId: "sub_2",
+        season: 1,
+      });
+      expect(orgMismatchSeason.result.isError).toBe(true);
+      expect(orgMismatchSeason.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const rmStale = await callTool(env, "subscription_remove", {
+        subscriptionId: "sub_stale",
+        animeName: "Example",
+      });
+      expect(rmStale.result.isError).toBe(true);
+      expect(rmStale.data.error).toBe("NOT_FOUND");
+
+      const rmMismatchTitle = await callTool(env, "subscription_remove", {
+        subscriptionId: "sub_2",
+        animeName: "WrongTitle",
+      });
+      expect(rmMismatchTitle.result.isError).toBe(true);
+      expect(rmMismatchTitle.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      const rmMismatchSeason = await callTool(env, "subscription_remove", {
+        subscriptionId: "sub_2",
+        season: 1,
+      });
+      expect(rmMismatchSeason.result.isError).toBe(true);
+      expect(rmMismatchSeason.data.error).toBe("SUBSCRIPTION_MISMATCH");
+
+      expect((kv.put as ReturnType<typeof vi.fn>).mock.calls.length).toBe(putCallsBefore);
+      expect(fetchMock.mock.calls.length).toBe(fetchCallsBefore);
+
+      // 3. Valid library_delete_anime with subscriptionId="sub_2" previews & deletes ONLY sub_2 (leaving sub_1 intact)
+      const dry = await callTool(env, "library_delete_anime", {
+        subscriptionId: "sub_2",
+        animeName: "Example",
+      });
+      expect(dry.result.isError).toBeFalsy();
+      expect(dry.data.preview.matchedSubscriptionIds).toEqual(["sub_2"]);
+      expect(dry.data.preview.targetFolderCid).toBe("2002");
+
+      const cfm = await callTool(env, "library_delete_anime", {
+        subscriptionId: "sub_2",
+        animeName: "Example",
+        planId: dry.data.preview.planId,
+        confirm: true,
+      });
+      expect(cfm.result.isError).toBeFalsy();
+      expect(cfm.data.deletedFolderCid).toBe("2002");
+      expect(cfm.data.removedSubscriptionIds).toEqual(["sub_2"]);
+
+      expect(fileDeleteBodies).toHaveLength(1);
+      expect(new URLSearchParams(fileDeleteBodies[0]).get("fid[0]")).toBe("2002");
+
+      const remaining = await callTool(env, "subscription_list");
+      expect(remaining.data.subscriptions.map((s: any) => s.id)).toEqual(["sub_1"]);
+      expect(remaining.data.subscriptions[0].status).toBe("active");
+    });
+
+    it("R4: library_organize preserves in-progress & failed pendingOrganize items and preserves all on strict rescan failure", async () => {
+      const h1 = "1111111111111111111111111111111111111111";
+      const h2 = "2222222222222222222222222222222222222222";
+      const h3 = "3333333333333333333333333333333333333333";
+
+      const initialPending = [
+        { episode: 1, hash: h1, rawTitle: "ep1", pushedAt: "2026-12-25T00:00:00.000Z", attempts: 0 },
+        { episode: 2, hash: h2, rawTitle: "ep2", pushedAt: "2026-12-25T01:00:00.000Z", attempts: 0 },
+        { episode: 3, hash: h3, rawTitle: "ep3", pushedAt: "2026-12-24T00:00:00.000Z", attempts: 2, failed: true },
+      ];
+
+      // --- Part A: Mixed queue -> removes ONLY verified completed+scanned ep 1 ---
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, {
+          config: makeConfig(),
+          subscriptions: [
+            makeSub({
+              id: "sub_r4_ok",
+              animeName: "队列测试番",
+              officialTitle: "队列测试番",
+              season: 1,
+              targetCid: "4010",
+              targetPath: "/Anime/队列测试番/Season 1",
+              downloadedEpisodes: [],
+              pendingOrganize: initialPending,
+            }),
+          ],
+        });
+        const env = createEnv(kv);
+
+        global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+          const u = String(url);
+          if (u.startsWith(API_ENDPOINTS.U115_FILES_EDIT)) {
+            return jsonHttpResponse({ state: true });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+            const cid = new URL(u).searchParams.get("cid");
+            if (cid === "4010") {
+              return jsonHttpResponse({
+                state: true,
+                count: 1,
+                data: [{ fid: "f_ep1", n: "[Sub] 队列测试番 - 01 [1080p].mkv", s: 700_000_000, pc: "pc1" }],
+              });
+            }
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+            return jsonHttpResponse({
+              state: true,
+              count: 2,
+              page_count: 1,
+              tasks: [
+                { info_hash: h1, name: "[Sub] 队列测试番 - 01.mkv", status: 2, percentDone: 100 },
+                { info_hash: h2, name: "[Sub] 队列测试番 - 02.mkv", status: 1, percentDone: 10 },
+              ],
+            });
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        }) as unknown as typeof fetch;
+
+        const org = await callTool(env, "library_organize", { subscriptionId: "sub_r4_ok" });
+        expect(org.result.isError).toBeFalsy();
+        expect(org.data.scanSucceeded).toBe(true);
+        expect(org.data.downloadedEpisodes).toEqual([1]);
+        expect(org.data.pendingOrganizeCount).toBe(2);
+
+        const subsAfter = (await callTool(env, "subscription_list")).data.subscriptions;
+        expect(subsAfter[0].pendingOrganize.map((p: any) => p.episode)).toEqual([2, 3]);
+        expect(subsAfter[0].pendingOrganize.find((p: any) => p.episode === 3).failed).toBe(true);
+      }
+
+      // --- Part B: Strict rescan throws on post-organize scan -> preserves ALL pending items ---
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, {
+          config: makeConfig(),
+          subscriptions: [
+            makeSub({
+              id: "sub_r4_fail",
+              animeName: "扫描失败番",
+              officialTitle: "扫描失败番",
+              season: 1,
+              targetCid: "4011",
+              targetPath: "/Anime/扫描失败番/Season 1",
+              downloadedEpisodes: [],
+              pendingOrganize: initialPending,
+            }),
+          ],
+        });
+        const env = createEnv(kv);
+
+        let listCallsFor4011 = 0;
+        global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+          const u = String(url);
+          if (u.startsWith(API_ENDPOINTS.U115_FILES_EDIT)) {
+            return jsonHttpResponse({ state: true });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+            const cid = new URL(u).searchParams.get("cid");
+            if (cid === "4011") {
+              listCallsFor4011 += 1;
+              // organizeSeasonDir performs 3 strict list calls; the 4th call is scanSeasonEpisodes(..., true)
+              if (listCallsFor4011 >= 4) {
+                return jsonHttpResponse({ state: false, error: "Temporary 115 API failure" });
+              }
+              return jsonHttpResponse({
+                state: true,
+                count: 1,
+                data: [{ fid: "f_ep1", n: "[Sub] 扫描失败番 - 01 [1080p].mkv", s: 700_000_000, pc: "pc1" }],
+              });
+            }
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_TASKS)) {
+            return jsonHttpResponse({
+              state: true,
+              count: 1,
+              page_count: 1,
+              tasks: [{ info_hash: h1, name: "[Sub] 扫描失败番 - 01.mkv", status: 2, percentDone: 100 }],
+            });
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        }) as unknown as typeof fetch;
+
+        const org = await callTool(env, "library_organize", { subscriptionId: "sub_r4_fail" });
+        expect(org.result.isError).toBeFalsy();
+        expect(org.data.scanSucceeded).toBe(false);
+        expect(org.data.pendingOrganizeCount).toBe(3);
+
+        const subsAfter = (await callTool(env, "subscription_list")).data.subscriptions;
+        expect(subsAfter[0].pendingOrganize.map((p: any) => p.episode)).toEqual([1, 2, 3]);
+      }
+    });
+
+    it("R5: subscription_check and subscription_upsert(checkNow: true) report 115 auth failures cleanly", async () => {
+      // 1. subscription_check with missing 115 credentials -> 115_NOT_AUTHENTICATED
+      {
+        const { kv } = createMockKv();
+        const env = createEnv(kv);
+        const res = await callTool(env, "subscription_check");
+        expect(res.result.isError).toBe(true);
+        expect(res.data.error).toBe("115_NOT_AUTHENTICATED");
+        expect(res.data.skipped).toBe(true);
+      }
+
+      // 2. subscription_check with expired 115 cookie -> 115_AUTH_EXPIRED
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, {
+          config: makeConfig(),
+          subscriptions: [makeSub({ id: "sub_expired_chk" })],
+        });
+        const env = createEnv(kv);
+
+        global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+          if (String(url) === API_ENDPOINTS.U115_NAV) {
+            return jsonHttpResponse({ state: false });
+          }
+          throw new Error(`Unexpected URL: ${String(url)}`);
+        }) as unknown as typeof fetch;
+
+        const res = await callTool(env, "subscription_check");
+        expect(res.result.isError).toBe(true);
+        expect(res.data.error).toBe("115_AUTH_EXPIRED");
+        expect(res.data.skipped).toBe(true);
+      }
+
+      // 3. subscription_upsert(checkNow: true) saves subscription and reports checkError when U115_NAV fails
+      {
+        const { kv } = createMockKv();
+        await seedKv(kv, { config: makeConfig() });
+        const env = createEnv(kv);
+
+        global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+          const u = String(url);
+          if (u === API_ENDPOINTS.BANGUMI_SEARCH) {
+            return jsonHttpResponse({ data: [] });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES_ADD)) {
+            const cname = new URLSearchParams(String(init?.body || "")).get("cname");
+            return jsonHttpResponse({ state: true, cid: cname === "Season 2" ? "5102" : "5101" });
+          }
+          if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+            return jsonHttpResponse({ state: true, count: 0, data: [] });
+          }
+          if (u === API_ENDPOINTS.U115_NAV) {
+            return jsonHttpResponse({ state: false });
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        }) as unknown as typeof fetch;
+
+        const upsert = await callTool(env, "subscription_upsert", {
+          animeName: "认证失效测试番",
+          season: 2,
+          checkNow: true,
+        });
+        expect(upsert.result.isError).toBeFalsy();
+        expect(upsert.data.saved).toBe(true);
+        expect(upsert.data.initialCheckRan).toBe(false);
+        expect(upsert.data.checkSkipped).toBe(true);
+        expect(upsert.data.checkError.error).toBe("115_AUTH_EXPIRED");
+
+        const list = await callTool(env, "subscription_list");
+        expect(list.data.total).toBe(1);
+        expect(list.data.subscriptions[0].officialTitle).toBe("认证失效测试番");
+      }
+    });
+
+    it("R6: anime_discover and anime_get_calendar never match conflicting Bangumi subjectIds via title fallback and handle legacy ambiguity", async () => {
+      const { kv } = createMockKv();
+      await seedKv(kv, {
+        subscriptions: [
+          makeSub({
+            id: "sub_example_s2",
+            animeName: "Example",
+            officialTitle: "Example",
+            season: 2,
+            subjectId: 200,
+          }),
+          makeSub({
+            id: "sub_legacy_s1",
+            animeName: "LegacyShow",
+            officialTitle: "LegacyShow",
+            season: 1,
+            subjectId: undefined,
+          }),
+          makeSub({
+            id: "sub_ambig_s1",
+            animeName: "AmbigShow",
+            officialTitle: "AmbigShow",
+            season: 1,
+            subjectId: undefined,
+          }),
+          makeSub({
+            id: "sub_ambig_s2",
+            animeName: "AmbigShow",
+            officialTitle: "AmbigShow",
+            season: 2,
+            subjectId: undefined,
+          }),
+        ],
+      });
+      const env = createEnv(kv);
+
+      global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        if (u.startsWith(API_ENDPOINTS.BANGUMI_SEARCH)) {
+          return jsonHttpResponse({
+            data: [
+              {
+                id: 300,
+                name: "Example",
+                name_cn: "Example",
+                date: "2027-01-01",
+                eps: 12,
+                rating: { score: 8.5 },
+              },
+              {
+                id: 401,
+                name: "LegacyShow",
+                name_cn: "LegacyShow",
+                date: "2025-01-01",
+                eps: 12,
+                rating: { score: 8.0 },
+              },
+              {
+                id: 402,
+                name: "LegacyShow 2nd Season",
+                name_cn: "LegacyShow",
+                date: "2026-01-01",
+                eps: 12,
+                rating: { score: 8.2 },
+              },
+            ],
+          });
+        }
+        if (u === `${API_ENDPOINTS.BANGUMI_SUBJECTS}/300/subjects`) {
+          return jsonHttpResponse([
+            {
+              id: 200,
+              type: 2,
+              relation: "前传",
+              name: "Example 2nd Season",
+              name_cn: "Example 第二季",
+            },
+          ]);
+        }
+        if (u === `${API_ENDPOINTS.BANGUMI_SUBJECTS}/401/subjects`) {
+          return jsonHttpResponse([]);
+        }
+        if (u === API_ENDPOINTS.BANGUMI_CALENDAR) {
+          return jsonHttpResponse([
+            {
+              weekday: { id: 6, cn: "星期六" },
+              items: [
+                { id: 300, name: "Example", name_cn: "Example", rating: { score: 8.5 } },
+                { id: 499, name: "LegacyShow 2nd Season", name_cn: "LegacyShow", rating: { score: 8.2 } },
+                { id: 500, name: "AmbigShow", name_cn: "AmbigShow", rating: { score: 7.8 } },
+              ],
+            },
+          ]);
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      }) as unknown as typeof fetch;
+
+      const disc = await callTool(env, "anime_discover", {
+        keyword: "Example",
+        evaluateWithProfile: false,
+      });
+      expect(disc.result.isError).toBeFalsy();
+
+      const exampleS3 = disc.data.items.find((i: any) => i.subjectId === 300);
+      expect(exampleS3.season).toBe(3);
+      expect(exampleS3.alreadySubscribed).toBe(false);
+      expect(exampleS3.subscriptionId).toBeNull();
+
+      // Legacy subscription without subjectId matches same season (S1) but NOT S2
+      const legacyS1 = disc.data.items.find((i: any) => i.subjectId === 401);
+      expect(legacyS1.alreadySubscribed).toBe(true);
+      expect(legacyS1.subscriptionId).toBe("sub_legacy_s1");
+
+      const legacyS2 = disc.data.items.find((i: any) => i.subjectId === 402);
+      expect(legacyS2.season).toBe(2);
+      expect(legacyS2.alreadySubscribed).toBe(false);
+      expect(legacyS2.subscriptionId).toBeNull();
+
+      // Calendar: conflicting subjectId 300, item.name-only S2 marker 499, and ambiguous legacy multi-season AmbigShow all return alreadySubscribed: false
+      const cal = await callTool(env, "anime_get_calendar", {
+        weekday: 6,
+        evaluateWithProfile: false,
+      });
+      expect(cal.result.isError).toBeFalsy();
+      const calItems = cal.data.days[0].items;
+      expect(calItems.find((i: any) => i.subjectId === 300).alreadySubscribed).toBe(false);
+      expect(calItems.find((i: any) => i.subjectId === 499).alreadySubscribed).toBe(false);
+      expect(calItems.find((i: any) => i.subjectId === 499).subscriptionId).toBeNull();
+      expect(calItems.find((i: any) => i.subjectId === 500).alreadySubscribed).toBe(false);
+      expect(calItems.find((i: any) => i.subjectId === 500).subscriptionId).toBeNull();
+    });
+
+    it("R7: subscription_upsert and download_episodes use canonical 'Season N' folder names (never 'Season 02')", async () => {
+      const { kv } = createMockKv();
+      await seedKv(kv, { config: makeConfig(), subscriptions: [] });
+      const env = createEnv(kv);
+
+      const createdCnames: string[] = [];
+      const validHash = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
+
+      global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(url);
+        if (u === API_ENDPOINTS.BANGUMI_SEARCH) {
+          return jsonHttpResponse({ data: [] });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_FILES_ADD)) {
+          const cname = new URLSearchParams(String(init?.body || "")).get("cname") || "";
+          createdCnames.push(cname);
+          return jsonHttpResponse({
+            state: true,
+            cid: cname === "Season 2" ? `cid_s2_${createdCnames.length}` : `cid_root_${createdCnames.length}`,
+          });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_FILES)) {
+          return jsonHttpResponse({ state: true, count: 0, data: [] });
+        }
+        if (u.startsWith(API_ENDPOINTS.U115_OFFLINE_ADD)) {
+          return jsonHttpResponse({
+            state: true,
+            result: [{ state: true, info_hash: validHash }],
+          });
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      }) as unknown as typeof fetch;
+
+      const upsert = await callTool(env, "subscription_upsert", {
+        animeName: "规范路径测试A",
+        season: 2,
+      });
+      expect(upsert.result.isError).toBeFalsy();
+      expect(upsert.data.subscription.targetPath).toBe("/Anime/规范路径测试A/Season 2");
+      expect(upsert.data.subscription.targetPath).not.toContain("Season 02");
+
+      const persistedSub = (await callTool(env, "subscription_list")).data.subscriptions[0];
+      expect(persistedSub.targetPath).toBe("/Anime/规范路径测试A/Season 2");
+
+      const dl = await callTool(env, "download_episodes", {
+        magnets: [`magnet:?xt=urn:btih:${validHash}`],
+        targetMode: "anime",
+        animeName: "规范路径测试B",
+        season: 2,
+        checkCompletion: false,
+      });
+      expect(dl.result.isError).toBeFalsy();
+      expect(dl.data.targetPath).toBe("/Anime/规范路径测试B/Season 2");
+      expect(dl.data.targetPath).not.toContain("Season 02");
+
+      const seasonCnames = createdCnames.filter((c) => c.toLowerCase().startsWith("season"));
+      expect(seasonCnames).toEqual(["Season 2", "Season 2"]);
+      expect(createdCnames).not.toContain("Season 02");
+    });
+
+    it("A2: pre-dispatch JSON Schema validation rejects invalid tool arguments with INVALID_ARGUMENT and ZERO KV/fetch side effects", async () => {
+      const { kv } = createMockKv();
+      await seedKv(kv, { config: makeConfig() });
+      (kv.put as ReturnType<typeof vi.fn>).mockClear();
+      (kv.delete as ReturnType<typeof vi.fn>).mockClear();
+      const env = createEnv(kv);
+
+      const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+        throw new Error(`No fetch should be executed on schema validation failure: ${String(url)}`);
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const invalidCalls: Array<{ name: string; args: Record<string, unknown> }> = [
+        { name: "subscription_upsert", args: { animeName: "X", preferredQuality: "8K" } },
+        { name: "profile_update", args: { unknownKey: 123 } },
+        { name: "anime_get_calendar", args: { weekday: 9 } },
+        { name: "download_episodes", args: { magnets: [] } },
+      ];
+
+      for (const c of invalidCalls) {
+        const res = await callTool(env, c.name, c.args);
+        expect(res.result.isError).toBe(true);
+        expect(res.data.error).toBe("INVALID_ARGUMENT");
+        expect(Array.isArray(res.data.details)).toBe(true);
+        expect(res.data.details.length).toBeGreaterThan(0);
+      }
+
+      expect(kv.put).not.toHaveBeenCalled();
+      expect(kv.delete).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("Warm KV cache hit on anime://digest/weekly computes airedEpisodes/missingEpisodes with ZERO outbound fetch calls", async () => {
+      const { kv } = createMockKv();
+      await seedKv(kv, {
+        config: makeConfig(),
+        subscriptions: [
+          makeSub({
+            id: "sub_warm",
+            subjectId: 5001,
+            downloadedEpisodes: [1],
+          }),
+          makeSub({
+            id: "sub_cold_uncached",
+            animeName: "未缓存新番",
+            officialTitle: "未缓存新番",
+            subjectId: 9999,
+            downloadedEpisodes: [1],
+          }),
+        ],
+      });
+      await kv.put(
+        `${KV_KEYS.BGM_EPISODES_PREFIX}5001`,
+        JSON.stringify([
+          { id: 1, type: 0, sort: 1, ep: 1, name: "Ep1", nameCn: "第1话", airdate: "2020-01-01" },
+          { id: 2, type: 0, sort: 2, ep: 2, name: "Ep2", nameCn: "第2话", airdate: "2020-01-08" },
+          { id: 3, type: 0, sort: 3, ep: 3, name: "Ep3", nameCn: "第3话", airdate: "2020-01-15" },
+          { id: 4, type: 0, sort: 4, ep: 4, name: "Ep4", nameCn: "第4话", airdate: "2099-01-22" },
+        ])
+      );
+      const env = createEnv(kv);
+
+      const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+        throw new Error(`anime://digest/weekly must NEVER make outbound fetch calls: ${String(url)}`);
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const readRes = await rpcCall(env, "resources/read", { uri: "anime://digest/weekly" });
+      expect(readRes.json.error).toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      const payload = JSON.parse(readRes.json.result.contents[0].text);
+      const warmDiag = payload.diagnostics.find((d: any) => d.subscription.id === "sub_warm");
+      expect(warmDiag.airedEpisodes).toEqual([1, 2, 3]);
+      expect(warmDiag.missingEpisodes).toEqual([2, 3]);
+      expect(warmDiag.nextEpisode.ep).toBe(4);
+      expect(payload.summary.missingShows).toBe(1);
     });
   });
 });

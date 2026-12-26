@@ -13,6 +13,7 @@ import {
   extractReleaseVersion,
   normalizeQuality,
 } from "../utils/parser";
+import { AgentProfileService } from "./agentProfile";
 import { searchAnimeResources } from "./aggregator";
 import { ReleaseClusterService } from "./cluster";
 import { StorageService } from "./storage";
@@ -37,6 +38,13 @@ export interface SelectedEpisodeCandidate {
   release: AnimeRelease;
   logicalEpisode: number;
   rawEpisode: number;
+}
+
+export interface CheckSubOutcome {
+  result: CheckSubResult;
+  authOk: boolean;
+  authError?: "115_NOT_AUTHENTICATED" | "115_AUTH_EXPIRED";
+  authMessage?: string;
 }
 
 function extractMagnetHash(magnet: string): string {
@@ -67,7 +75,8 @@ function matchesLangPref(tag: SubtitleLangTag, pref: NonNullable<AnimeSubscripti
 export function selectEpisodesForSubscription(
   sub: AnimeSubscription,
   releases: AnimeRelease[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  options?: { blockedSubgroups?: string[] }
 ): SelectedEpisodeCandidate[] {
   void now;
   const offset = sub.episodeOffset || 0;
@@ -77,6 +86,10 @@ export function selectEpisodesForSubscription(
     (sub.pendingOrganize || []).filter((item) => !item.failed).map((item) => item.episode)
   );
   const lockedSubLower = sub.subgroup?.trim().toLowerCase() || "";
+  const blockedSubgroupsLower =
+    !lockedSubLower && Array.isArray(options?.blockedSubgroups)
+      ? options.blockedSubgroups.map((g) => g.trim().toLowerCase()).filter(Boolean)
+      : [];
   const lastSubLower = !lockedSubLower ? sub.lastSubgroup?.trim().toLowerCase() || "" : "";
   const airDateMs = sub.airDate ? Date.parse(sub.airDate) : NaN;
 
@@ -131,6 +144,12 @@ export function selectEpisodesForSubscription(
     }
 
     if (lockedSubLower && !matchesTextKeyword(r, lockedSubLower)) {
+      continue;
+    }
+    if (
+      blockedSubgroupsLower.length > 0 &&
+      blockedSubgroupsLower.some((b) => matchesTextKeyword(r, b))
+    ) {
       continue;
     }
     if (
@@ -295,6 +314,23 @@ export class SubscriptionScheduler {
   }
 
   /**
+   * Detailed entry for scheduled or manual subscription check that also exposes
+   * 115 auth failure status without repeating login verification.
+   */
+  static async runCheckDetailed(
+    env: Env,
+    manualNotifyChatId?: number | string,
+    options?: {
+      maxSubrequests?: number;
+      subscriptionId?: string;
+      suppressSummaryMessage?: boolean;
+      now?: Date;
+    }
+  ): Promise<CheckSubOutcome> {
+    return this.runCheckInternal(env, manualNotifyChatId, options);
+  }
+
+  /**
    * Cron entry point: runs a subscription check every 4 hours and merges results into
    * a single daily (20:00 Asia/Shanghai) or weekly (Sunday 20:00 Asia/Shanghai) digest.
    */
@@ -393,7 +429,7 @@ export class SubscriptionScheduler {
       suppressSummaryMessage?: boolean;
       now?: Date;
     }
-  ): Promise<{ result: CheckSubResult; authOk: boolean }> {
+  ): Promise<CheckSubOutcome> {
     const now = options?.now ?? new Date();
     const nowIso = now.toISOString();
     const nowMs = now.getTime();
@@ -434,7 +470,12 @@ export class SubscriptionScheduler {
           { parse_mode: "HTML" }
         );
       }
-      return { result, authOk: false };
+      return {
+        result,
+        authOk: false,
+        authError: "115_NOT_AUTHENTICATED",
+        authMessage: "尚未登录 115 网盘，请先完成扫码绑定",
+      };
     }
 
     const client = new U115Client(config.cookie);
@@ -449,7 +490,12 @@ export class SubscriptionScheduler {
           { parse_mode: "HTML" }
         );
       }
-      return { result, authOk: false };
+      return {
+        result,
+        authOk: false,
+        authError: "115_AUTH_EXPIRED",
+        authMessage: "115 登录凭证已失效或已过期，请重新扫码登录",
+      };
     }
 
     const allSubs = await subService.getAllSubscriptions();
@@ -661,6 +707,8 @@ export class SubscriptionScheduler {
       console.log("[Scheduler] No active subscriptions to check.");
     }
 
+    const agentProfile = await new AgentProfileService(env.CONFIG_KV).getProfile();
+
     // Phase 3: Search, Push, Instant-vs-Delayed Organize
     for (let i = 0; i < activeSubs.length; i++) {
       const sub = activeSubs[i];
@@ -690,7 +738,9 @@ export class SubscriptionScheduler {
           source: effectiveSource,
         });
 
-        const candidates = selectEpisodesForSubscription(sub, searchRes.releases, now);
+        const candidates = selectEpisodesForSubscription(sub, searchRes.releases, now, {
+          blockedSubgroups: agentProfile.blockedSubgroups,
+        });
 
         if (candidates.length === 0) {
           const patch: Partial<AnimeSubscription> = {

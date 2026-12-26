@@ -166,7 +166,8 @@ export class BangumiService {
   static async resolveSeasonInfo(
     subjectId: number,
     name: string = "",
-    nameCn: string = ""
+    nameCn: string = "",
+    preloadedRelations?: any[]
   ): Promise<{ season: number; isMultiSeason: boolean }> {
     const titleSeason = this.detectSeasonFromTitle(name, nameCn);
     if (titleSeason !== null) {
@@ -176,7 +177,9 @@ export class BangumiService {
     let season = 1;
     let isMultiSeason = false;
 
-    const relations = await this.fetchSubjectRelations(subjectId);
+    const relations = Array.isArray(preloadedRelations)
+      ? preloadedRelations
+      : await this.fetchSubjectRelations(subjectId);
     const prequel = relations.find((r) => r.type === 2 && r.relation === "前传");
     const hasSequel = relations.some(
       (r) => r.type === 2 && (r.relation === "续集" || r.relation === "后传")
@@ -773,10 +776,13 @@ export class BangumiService {
             ? data.rank
             : undefined;
 
-      const [{ season, isMultiSeason }, rawRelations] = await Promise.all([
-        this.resolveSeasonInfo(subjectId, name, nameCn),
-        this.fetchSubjectRelations(subjectId),
-      ]);
+      const rawRelations = await this.fetchSubjectRelations(subjectId);
+      const { season, isMultiSeason } = await this.resolveSeasonInfo(
+        subjectId,
+        name,
+        nameCn,
+        rawRelations
+      );
 
       const tags = (Array.isArray(data.tags) ? data.tags : [])
         .filter((t: any) => t && typeof t.name === "string" && t.name.trim().length > 0)
