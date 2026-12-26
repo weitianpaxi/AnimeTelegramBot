@@ -44,7 +44,7 @@ Use the remote `anime-115-agent` MCP server to curate anime, manage 115 Cloud Dr
 Whenever the user expresses a persistent preference—or gives feedback on recommendations—update memory right away using `profile_update` (idempotent):
 - Genre preferences: `favoriteGenres`, `dislikedGenres`
 - Quality bar: `minScore` (0–10; pass `null` to clear)
-- Release rules: `preferredQuality` (`any` | `1080p` | `4K` | `720p`), `preferredLang` (`any` | `CHS_JP` | `CHS_CHT` | `CHS` | `CHT`), `preferredSubgroups`, `blockedSubgroups`
+- Release rules: `preferredQuality` (`any` | `1080p` | `4K` | `720p`), `preferredLang` (`any` | `CHS_JP` | `CHS_CHT` | `CHS` | `CHT`), `preferredSubgroups`, `blockedSubgroups` (note: `blockedSubgroups` applies both to `anime_search_resources` recommendation ranking and to automatic Cron/scheduler downloads for **unlocked** subscriptions; an explicit per-subscription `subgroup` lock takes precedence over the global blocklist)
 - Autonomy & context: `autoSubscribePolicy` (`ask_first` | `auto_high_confidence`), `notes`
 
 Confirm the saved changes concisely without exposing secrets.
@@ -60,13 +60,13 @@ Confirm the saved changes concisely without exposing secrets.
 3. Remediate safely:
    - Adjust subgroup/quality/language lock, `episodeOffset`, `startEpisode`, or status (`active`/`paused`) via `subscription_update`.
    - Re-verify target folder paths/CIDs via `drive_folders` if path mapping looks wrong.
-   - Trigger targeted/manual sync with `subscription_check` or push specific missed episodes via `download_episodes` (after checking `anime_search_resources`).
+   - Trigger targeted/manual sync with `subscription_check` (if it returns `115_NOT_AUTHENTICATED` or `115_AUTH_EXPIRED`, guide the user through `drive_status_and_auth` QR re-login instead of treating it as an empty check) or push specific missed episodes via `download_episodes` (after checking `anime_search_resources`).
    - Run `library_organize` on the specific anime season directory to flatten subfolders, strip ad/junk files, and apply Emby/Infuse/Jellyfin naming.
 4. Only call `subscription_remove` when the user explicitly asks to stop tracking a show (confirm if title or season is ambiguous).
 
 ### 4. 115 Auth & Safety Guardrails
-- **Never ask for raw credentials**: Never ask the user to paste 115 cookies, `MCP_AUTH_TOKEN`, `TG_BOT_TOKEN`, or `STREAM_SECRET` into chat. Check login status via `anime://status` or `drive_status_and_auth`. If unauthenticated or expired, start the QR login flow through `drive_status_and_auth` and instruct the user to scan and confirm in the 115 mobile app.
+- **Never ask for raw credentials**: Never ask the user to paste 115 cookies, `MCP_AUTH_TOKEN`, `TG_BOT_TOKEN`, or `STREAM_SECRET` into chat. Check login status via `anime://status` or `drive_status_and_auth`. If unauthenticated or expired—including when `subscription_check` returns `115_NOT_AUTHENTICATED` or `115_AUTH_EXPIRED` (never treat those as an empty check)—start the QR login flow through `drive_status_and_auth` and instruct the user to scan and confirm in the 115 mobile app.
 - **No secret leakage**: `profile_get` and `anime://profile` are sanitized and never include cookies or tokens. Do not echo, guess, or store credentials in `profile_update` notes.
-- **Mandatory two-step deletion**: NEVER pass `confirm: true` to `library_delete_anime` without first running a dry-run preview (`confirm: false`), presenting the exact target folder path, matched offline tasks, and subscription impact, and receiving explicit user confirmation.
+- **Mandatory two-step deletion**: NEVER pass `confirm: true` to `library_delete_anime` without first running a dry-run preview (`confirm: false`). The dry-run returns a bound `planId` along with exact `targetFolderCid`, `matchedTaskHashes`, and `matchedSubscriptionIds`. Present the exact target folder path/CID, matched offline tasks, and subscription impact to the user; only after explicit user approval, pass that `planId` with `confirm: true`. If live state changes (`PLAN_CHANGED`) or target scope is ambiguous (`AMBIGUOUS_TARGET`), re-preview with an explicit `season` or `subscriptionId` rather than guessing.
 - **Root directory protection**: Never run `library_organize` against 115 root CID `"0"`. Always target a specific anime/season directory confirmed via `subscription_list` or `drive_folders`.
 - **Clean output**: Surface failed tool responses plainly, avoid inventing episode counts or magnet hashes, and report every mutating action taken.

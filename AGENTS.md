@@ -28,7 +28,7 @@
      - `/setwebhook` 与 `/webhookinfo` HTTP 管理端点受 `TG_BOT_TOKEN` 保护，支持 `X-Admin-Secret`、`Authorization: Bearer` 或 `?secret=`（恒定时间比对），其中 `/setwebhook` 默认绑定目标为 `https://<host>/webhook`（除非显式传入 `?url=`）；
      - **Remote MCP 端点 (`POST /mcp`) 独立 Fail-Closed 门禁**：受 Worker Secret `MCP_AUTH_TOKEN` 保护（与 `TG_BOT_TOKEN` 严格隔离）；未设置、为空或仍为 `"YOUR_MCP_AUTH_TOKEN"` 时必须返回 `503`；缺失或无效令牌返回 `401`；仅接受请求头 `Authorization: Bearer <token>` 或 `X-MCP-Token`（严禁 URL 查询参数传参）并使用恒定时间 `timingSafeEqual` 比对；
      - `/play`、`/stream`、`/ts` 使用 `STREAM_SECRET || TG_BOT_TOKEN` 进行 HMAC-SHA256 签名与校验（纯 Agent 模式下 `TG_BOT_TOKEN` 可留空，推荐显式配置 `STREAM_SECRET`）；
-     - **高危 MCP 工具保护**：`library_delete_anime` 必须执行两步 Dry-Run/Confirm（`confirm: false` 预览后方可 `confirm: true` 执行）；`profile_get` 与 `anime://profile` 严禁泄露 115 Cookie 或任何密钥。
+     - **高危 MCP 工具保护与入参校验**：所有 MCP 工具在 `src/mcp/registry.ts` 分发前均须通过 `src/mcp/validator.ts` 的零依赖 JSON Schema 前置参数校验；`library_delete_anime` 必须执行绑定预览计划的两步 Dry-Run/Confirm（`confirm: false` 持久化并生成绑定 `planId` 与精确目标的预览，经确认后携带 `planId` 与 `confirm: true` 执行；实时状态漂移返回 `PLAN_CHANGED` 拒绝执行，范围歧义返回 `AMBIGUOUS_TARGET` 且禁止静默回退父目录）；`profile_get` 与 `anime://profile` 严禁泄露 115 Cookie 或任何密钥。
    - **115 Cookie 存储说明**：115 Cookie 保存于 Cloudflare Workers KV，依赖 Cloudflare KV 静态加密保护；请勿误述为自定义 AES 存储。
    - 严禁将 Telegram Token、MCP Auth Token、115 Cookie、KV 命名空间 ID、个人域名或个人账号 ID 硬编码提交到版本控制中。
 
@@ -42,7 +42,7 @@
    - **40 位 Hex SHA1 强校验**：115 离线接口拒绝 32 字符的 Base32 磁力链接哈希，必须调用 `cleanMagnet`（内部通过 `base32ToHex` 规范化并校验 `/^[a-f0-9]{40}$/i`）；提取原始 `dn` 显示名应在调用 `cleanMagnet` 之前通过 `extractMagnetDn` 完成；
    - **离线 API 数组参数格式**：`POST https://115.com/web/lixian/?ct=lixian&ac=add_task_urls`，提交参数必须为索引数组键名格式（`url[0]=...&url[1]=...`），不可使用单一字段；
    - **目录与整理安全边界**：禁止对 CID `"0"`（网盘根目录）执行 `organizeSeasonDir`；`mkdir` 失败必须抛出异常而非返回父级 CID；递归展平与清理前必须使用 `listFilesStrict` 确保接口失败不会误判为空目录；
-   - **刮削命名规范**：文件重命名必须严格对齐 Emby / Infuse / Jellyfin 规范（`[官方译名] S[Season]E[Episode].mkv`），使用 `sanitizeDriveName` 清洗非法路径字符，并在多字幕文件冲突时保留语言标识或追加消歧后缀。
+   - **刮削命名规范**：115 季度目录严格遵循 `Season N` 规范（如 `Season 2`），媒体文件重命名严格对齐 Emby / Infuse / Jellyfin 零填充规范（`[官方译名] S[Season]E[Episode].mkv`），使用 `sanitizeDriveName` 清洗非法路径字符，并在多字幕文件冲突时保留语言标识或追加消歧后缀。
 
 ---
 
@@ -92,7 +92,8 @@ src/
 │   ├── bangumi.ts          # Bangumi (bgm.tv) 元数据、放送日历 (getAiringCalendar)、多条件发现 (discoverAnime)、详情 (getSubjectDetail)、多候选检索 (searchAnimeCandidates)、前传图谱季度推导与单集播出日期 KV 缓存 (getEpisodes)
 │   ├── cluster.ts          # 资源多版本智能聚类与评分引擎 (画质/语言标签/字幕组锁定与粘性 lastSubgroup)
 │   ├── dmhy.ts             # 动漫花园 (DMHY) RSS 解析器与去重
-│   ├── scheduler.ts        # 4 小时 Cron 定时追更调度器 (0 */4 * * *，北京时间 00/04/08/12/16/20 点；runScheduled 于 20:00 发日报、周日 20:00 发完整周报；含延迟整理闭环、失败防抖告警、集数偏移与 Telegram 可选守卫)
+│   ├── libraryRules.ts     # 跨适配层共享规则 (Season N 路径构建、权威 subscriptionId 目标解析、目录条目对齐、待整理对账与绑定删除计划解析/漂移校验)
+│   ├── scheduler.ts        # 4 小时 Cron 定时追更调度器 (0 */4 * * *，北京时间 00/04/08/12/16/20 点；runScheduled 于 20:00 发日报、周日 20:00 发完整周报；含延迟整理闭环、未锁定订阅 blockedSubgroups 过滤、失败防抖告警、集数偏移与 Telegram 可选守卫)
 │   ├── searchSession.ts    # 临时搜索会话 KV 服务 (规避 64 字节 callback_data 限制)
 │   ├── storage.ts          # 用户配置 (115 Cookie 依赖 KV 静态加密保护)、登录会话、待处理磁链与短 ID 动作会话服务 (含选番向导与紧凑按钮会话)
 │   ├── subscription.ts     # 新番追更订阅数据服务 (CRUD、历史字段归一化、季度消歧、状态机、活动事件日志与日报/周报状态持久化)
@@ -101,7 +102,7 @@ src/
 │   ├── u115.ts             # 115 网盘门面客户端 (Facade，对外保持向后兼容，暴露 scanSeasonEpisodes)
 │   ├── u115/               # 115 核心功能模块化拆分
 │   │   ├── auth.ts         # 扫码登录全流程与用户信息接口
-│   │   ├── fs.ts           # 目录树创建、分页列举、严格列举 (listFilesStrict) 与路径解析
+│   │   ├── fs.ts           # 目录树创建 (Season N 命名)、分页列举、严格列举 (listFilesStrict) 与路径解析
 │   │   ├── offline.ts      # 离线任务提交、分页查询、删除与视频文件精确定位
 │   │   ├── organize.ts     # 媒体库规范重命名 (支持 episodeOffset)、递归展平、广告杂鱼清理、进度扫描 (scanSeasonEpisodes) 与番剧彻底清理
 │   │   └── stream.ts       # 原画直链 (Chrome downurl) 与 HLS M3U8 解析
@@ -109,7 +110,8 @@ src/
 │       └── mikan.ts        # 蜜柑计划 (Mikan) 结构化 XML RSS 解析器与 Base32 磁链转换
 ├── mcp/                    # 零依赖原生 TypeScript MCP 2025-03-26 Streamable HTTP 服务端 (/mcp)
 │   ├── protocol.ts         # 无状态 JSON-RPC 2.0 协议编解码、MCP_AUTH_TOKEN Header 鉴权 (timingSafeEqual) 与 CORS 响应
-│   ├── registry.ts         # Tools (18) / Resources (4) / Prompts (3) 统一注册与调用分发
+│   ├── registry.ts         # Tools (18) / Resources (4) / Prompts (3) 统一注册、Schema 前置校验与调用分发
+│   ├── validator.ts        # 零依赖 JSON Schema 工具入参前置校验器 (在 registry.ts 分发前拦截非法参数)
 │   ├── resources.ts        # 只读 application/json 资源 (anime://status, profile, subscriptions, digest/weekly)
 │   ├── prompts.ts          # 策展与巡检 Prompt 模板 (curate_season_anime, weekly_tracking_review, pick_best_release)
 │   └── tools/
@@ -180,8 +182,9 @@ docs/AGENT_ARCHITECTURE_DECISIONS.md     # Remote MCP + Skill 架构演进 ADR �
 - `test/digest.test.ts`: 上海时区日期/周次工具、缺集诊断与 Bangumi 单集缓存、巡检汇总/日报/周报/手动总结 HTML 渲染与去重。
 - `test/dmhy.test.ts` & `test/mikan.test.ts`: 动漫花园与蜜柑计划 RSS XML 解析、超时参数及全量多版本去重保留。
 - `test/handlers.test.ts`: Fail-Closed ACL、`@bot` 指令与多词片名解析、`<= 64` 字节回调与 KV 动作会话压缩、`/sub` 智能向导、`/subs` 看板筛选/详情/编辑/单条操作、`/summary`、`/subedit`、磁链 `dn` 提取及 HTML 实体安全。
+- `test/libraryRules.test.ts`: 跨适配层共享规则（`Season N` 路径生成、权威 `subscriptionId` 目标解析与冲突拦截、目录条目订阅匹配、扫描后 `pendingOrganize` 对账及绑定删除计划解析/漂移校验）。
 - `test/magnet.test.ts`: 磁链正则提取（任意参数顺序）、Base32 转 Hex SHA1、首次暂存 KV 与专属目录清理。
-- `test/mcp.test.ts`: `/mcp` Fail-Closed `MCP_AUTH_TOKEN` 鉴权（503/401/Header-only）、HTTP 方法语义（`OPTIONS`/`GET`/`DELETE`/`POST`）、18 Tools / 4 Resources / 3 Prompts 契约与 `library_delete_anime` 两步 Dry-Run/Confirm 保护。
+- `test/mcp.test.ts`: `/mcp` Fail-Closed `MCP_AUTH_TOKEN` 鉴权（503/401/Header-only）、HTTP 方法语义（`OPTIONS`/`GET`/`DELETE`/`POST`）、`src/mcp/validator.ts` 入参 Schema 前置校验、18 Tools / 4 Resources / 3 Prompts 契约与 `library_delete_anime` 绑定预览计划（`planId` / `PLAN_CHANGED` / `AMBIGUOUS_TARGET`）保护。
 - `test/organize.test.ts`: `organizeSeasonDir` 根目录防护与 `episodeOffset` 偏移映射、`scanSeasonEpisodes` 进度扫描、递归展平、`listFilesStrict` 异常中断、多字幕防覆盖及 `deleteAnimeAndTasks` 安全匹配。
 - `test/parser.test.ts`: 标题正则解析、季度/集数/批次边界提取、`langTag` 语言标签检测、Base32 转 Hex SHA1 校验、容量格式化与发布项去重。
 - `test/path.test.ts`: 115 路径多层级拆解、分页列举、`mkdir` 异常抛出与 `sanitizeDriveName`。
