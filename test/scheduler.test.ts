@@ -22,8 +22,10 @@ import {
 class MockKV {
   private store = new Map<string, string>();
 
-  async get(key: string): Promise<string | null> {
-    return this.store.get(key) ?? null;
+  async get(key: string, type?: string): Promise<any> {
+    const val = this.store.get(key);
+    if (val === undefined) return null;
+    return type === "json" ? JSON.parse(val) : val;
   }
 
   async put(key: string, value: string): Promise<void> {
@@ -254,6 +256,68 @@ describe("selectEpisodesForSubscription", () => {
 
     const selected = selectEpisodesForSubscription(sub, releases);
     expect(selected.map((c) => c.logicalEpisode)).toEqual([2, 4, 5]);
+  });
+
+  it("skips blockedSubgroups for unlocked subscriptions even when higher-scored, while respecting explicit subgroup locks (A3)", () => {
+    const now = new Date("2026-12-25T08:00:00.000Z");
+    const blockedHighScore = makeRelease({
+      rawTitle: "[BadSub] 测试番剧 - 01 [1080p][简日双语].mkv",
+      group: "BadSub",
+      quality: "1080p",
+      lang: "CHS",
+      langTag: "CHS_JP",
+      episodes: [1],
+      magnet: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    const allowedLowerScore = makeRelease({
+      rawTitle: "[GoodSub] 测试番剧 - 01 [720p][CHS].mkv",
+      group: "GoodSub",
+      quality: "720p",
+      lang: "CHS",
+      langTag: "CHS",
+      episodes: [1],
+      magnet: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+
+    const unlockedSub = makeSub({
+      subgroup: undefined,
+      preferredQuality: "any",
+      preferredLang: "any",
+    });
+
+    // 1. Only available release belongs to a blocked subgroup -> returns []
+    expect(
+      selectEpisodesForSubscription(unlockedSub, [blockedHighScore], now, {
+        blockedSubgroups: ["BadSub"],
+      })
+    ).toEqual([]);
+
+    // 2. Higher-score blocked release + lower-score non-blocked release -> selects ONLY non-blocked
+    const mixedSelected = selectEpisodesForSubscription(
+      unlockedSub,
+      [blockedHighScore, allowedLowerScore],
+      now,
+      { blockedSubgroups: ["badsub"] }
+    );
+    expect(mixedSelected).toHaveLength(1);
+    expect(mixedSelected[0].release.group).toBe("GoodSub");
+    expect(mixedSelected[0].release.magnet).toBe(allowedLowerScore.magnet);
+
+    // 3. Explicit sub.subgroup lock takes precedence over global blockedSubgroups
+    const lockedSub = makeSub({
+      subgroup: "BadSub",
+      preferredQuality: "any",
+      preferredLang: "any",
+    });
+    const lockedSelected = selectEpisodesForSubscription(
+      lockedSub,
+      [blockedHighScore, allowedLowerScore],
+      now,
+      { blockedSubgroups: ["BadSub"] }
+    );
+    expect(lockedSelected).toHaveLength(1);
+    expect(lockedSelected[0].release.group).toBe("BadSub");
+    expect(lockedSelected[0].release.magnet).toBe(blockedHighScore.magnet);
   });
 });
 
@@ -972,6 +1036,190 @@ describe("SubscriptionScheduler Real runCheck Tests", () => {
 
     const events = await subService.getActivityEvents();
     expect(events.map((e) => e.type)).toEqual(["alert"]);
+  });
+
+  it("loads blockedSubgroups from agent_taste_profile in KV during runCheckDetailed and respects explicit subgroup locks (A3)", async () => {
+    const kv = new MockKV();
+    const now = new Date("2026-12-25T08:00:00.000Z");
+    const blockedEp1Hash = "1111111111111111111111111111111111111111";
+    const blockedEp2Hash = "2222222222222222222222222222222222222222";
+    const allowedEp2Hash = "3333333333333333333333333333333333333333";
+    const lockedEp1Hash = "4444444444444444444444444444444444444444";
+
+    const unlockedSub = makeSub({
+      id: "sub_unlocked",
+      animeName: "无锁测试番",
+      officialTitle: "无锁测试番",
+      subgroup: undefined,
+      preferredQuality: "any",
+      preferredLang: "any",
+      targetCid: "cid_unlocked",
+    });
+    const lockedSub = makeSub({
+      id: "sub_locked",
+      animeName: "锁定测试番",
+      officialTitle: "锁定测试番",
+      subgroup: "BadSub",
+      preferredQuality: "any",
+      preferredLang: "any",
+      targetCid: "cid_locked",
+    });
+
+    const env = createEnv(
+      kv,
+      { cookie: "UID=1; CID=1", updated_at: "2026-12-01T00:00:00.000Z" },
+      [unlockedSub, lockedSub]
+    );
+    await kv.put(
+      KV_KEYS.AGENT_PROFILE,
+      JSON.stringify({
+        favoriteGenres: [],
+        dislikedGenres: [],
+        preferredQuality: "1080p",
+        preferredLang: "CHS_JP",
+        preferredSubgroups: [],
+        blockedSubgroups: ["BadSub"],
+        autoSubscribePolicy: "ask_first",
+        updatedAt: now.toISOString(),
+      })
+    );
+
+    mockSearchAnimeResources.mockImplementation(async ({ name }) => {
+      if (name === "无锁测试番") {
+        return {
+          releases: [
+            makeRelease({
+              rawTitle: "[BadSub] 无锁测试番 - 01 [1080p][简日双语].mkv",
+              group: "BadSub",
+              quality: "1080p",
+              lang: "CHS",
+              langTag: "CHS_JP",
+              episodes: [1],
+              magnet: `magnet:?xt=urn:btih:${blockedEp1Hash}`,
+            }),
+            makeRelease({
+              rawTitle: "[BadSub] 无锁测试番 - 02 [1080p][简日双语].mkv",
+              group: "BadSub",
+              quality: "1080p",
+              lang: "CHS",
+              langTag: "CHS_JP",
+              episodes: [2],
+              magnet: `magnet:?xt=urn:btih:${blockedEp2Hash}`,
+            }),
+            makeRelease({
+              rawTitle: "[GoodSub] 无锁测试番 - 02 [720p][CHS].mkv",
+              group: "GoodSub",
+              quality: "720p",
+              lang: "CHS",
+              langTag: "CHS",
+              episodes: [2],
+              magnet: `magnet:?xt=urn:btih:${allowedEp2Hash}`,
+            }),
+          ],
+          sourceUsed: "蜜柑计划",
+          sourceKey: "mikan",
+        };
+      }
+      return {
+        releases: [
+          makeRelease({
+            rawTitle: "[BadSub] 锁定测试番 - 01 [1080p][简日双语].mkv",
+            group: "BadSub",
+            episodes: [1],
+            magnet: `magnet:?xt=urn:btih:${lockedEp1Hash}`,
+          }),
+        ],
+        sourceUsed: "蜜柑计划",
+        sourceKey: "mikan",
+      };
+    });
+
+    vi.spyOn(Date, "now").mockReturnValue(now.getTime());
+    vi.spyOn(U115Client.prototype, "getUserInfo").mockResolvedValue({ user_name: "Tester" });
+    const addTasksSpy = vi
+      .spyOn(U115Client.prototype, "addOfflineTasks")
+      .mockResolvedValue({ state: true });
+    vi.spyOn(U115Client.prototype, "getOfflineTasks").mockResolvedValue([
+      { info_hash: allowedEp2Hash, status: 2, percentDone: 100 },
+      { info_hash: lockedEp1Hash, status: 2, percentDone: 100 },
+    ]);
+    vi.spyOn(U115Client.prototype, "organizeSeasonDir").mockResolvedValue({
+      moved: 1,
+      renamed: 1,
+      sampleNames: [],
+      officialTitle: "test",
+      season: 1,
+    });
+    vi.spyOn(TelegramService.prototype, "sendMessage").mockResolvedValue(true);
+
+    const outcome = await SubscriptionScheduler.runCheckDetailed(env, undefined, {
+      now,
+      suppressSummaryMessage: true,
+    });
+
+    expect(outcome.authOk).toBe(true);
+    expect(outcome.authError).toBeUndefined();
+    expect(addTasksSpy).toHaveBeenCalledTimes(2);
+    expect(addTasksSpy).toHaveBeenCalledWith(
+      [`magnet:?xt=urn:btih:${allowedEp2Hash}`],
+      "cid_unlocked"
+    );
+    expect(addTasksSpy).toHaveBeenCalledWith(
+      [`magnet:?xt=urn:btih:${lockedEp1Hash}`],
+      "cid_locked"
+    );
+
+    const saved = await new SubscriptionService(env.CONFIG_KV).getAllSubscriptions();
+    expect(saved.find((s) => s.id === "sub_unlocked")?.downloadedEpisodes).toEqual([2]);
+    expect(saved.find((s) => s.id === "sub_locked")?.downloadedEpisodes).toEqual([1]);
+  });
+
+  it("reports structured auth errors from runCheckDetailed for missing/empty credentials and expired login (R5)", async () => {
+    const tgSpy = vi.spyOn(TelegramService.prototype, "sendMessage").mockResolvedValue(true);
+
+    // 1. Missing config
+    const kvMissing = new MockKV();
+    const envMissing = createEnv(kvMissing, null, [makeSub()]);
+    const missingOutcome = await SubscriptionScheduler.runCheckDetailed(envMissing, undefined, {
+      suppressSummaryMessage: true,
+    });
+    expect(missingOutcome.authOk).toBe(false);
+    expect(missingOutcome.authError).toBe("115_NOT_AUTHENTICATED");
+    expect(missingOutcome.authMessage).toBeTruthy();
+    expect(missingOutcome.result.checked).toBe(0);
+
+    // 2. Empty cookie string
+    const kvEmptyCookie = new MockKV();
+    const envEmptyCookie = createEnv(
+      kvEmptyCookie,
+      { cookie: "", updated_at: "2026-12-01T00:00:00.000Z" },
+      [makeSub()]
+    );
+    const emptyCookieOutcome = await SubscriptionScheduler.runCheckDetailed(
+      envEmptyCookie,
+      undefined,
+      { suppressSummaryMessage: true }
+    );
+    expect(emptyCookieOutcome.authOk).toBe(false);
+    expect(emptyCookieOutcome.authError).toBe("115_NOT_AUTHENTICATED");
+    expect(emptyCookieOutcome.result.checked).toBe(0);
+
+    // 3. Expired cookie (getUserInfo returns null)
+    const kvExpired = new MockKV();
+    const envExpired = createEnv(
+      kvExpired,
+      { cookie: "UID=expired; CID=expired", updated_at: "2026-12-01T00:00:00.000Z" },
+      [makeSub()]
+    );
+    vi.spyOn(U115Client.prototype, "getUserInfo").mockResolvedValue(null);
+    const expiredOutcome = await SubscriptionScheduler.runCheckDetailed(envExpired, undefined, {
+      suppressSummaryMessage: true,
+    });
+    expect(expiredOutcome.authOk).toBe(false);
+    expect(expiredOutcome.authError).toBe("115_AUTH_EXPIRED");
+    expect(expiredOutcome.authMessage).toBeTruthy();
+    expect(expiredOutcome.result.checked).toBe(0);
+    expect(tgSpy).toHaveBeenCalledTimes(3);
   });
 });
 

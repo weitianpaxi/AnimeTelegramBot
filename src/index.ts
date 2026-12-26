@@ -2,6 +2,7 @@ import { Env, TelegramUpdate } from "./types";
 import { handleMessage } from "./handlers/message";
 import { handleCallback } from "./handlers/callback";
 import { getPlayDomain, handleStreamRequest, handlePlayRequest, handleTsSegmentRequest } from "./handlers/stream";
+import { handleMcpRequest, isMcpConfigured } from "./mcp/protocol";
 import { SubscriptionScheduler } from "./services/scheduler";
 import { timingSafeEqual } from "./utils/security";
 
@@ -87,7 +88,12 @@ export default {
       return new Response("Unauthorized", { status: 401 });
     }
 
-    // 6. Unified API Info & Health check endpoint (GET /, /status, /api)
+    // 6. Remote MCP 2025-03-26 Streamable HTTP endpoint (strictly before Telegram POST fallback)
+    if (url.pathname === "/mcp") {
+      return handleMcpRequest(request, env, detectedHost);
+    }
+
+    // 7. Unified API Info & Health check endpoint (GET /, /status, /api)
     if (url.pathname === "/" || url.pathname === "/status" || url.pathname === "/api") {
       if (request.method !== "POST") {
         const playHost = getPlayDomain(env, null, detectedHost) || detectedHost;
@@ -97,12 +103,14 @@ export default {
             {
               status: "online",
               service: "115 Anime Telegram Bot API",
-              version: "1.5.0",
+              version: "2.0.0",
+              mcpEnabled: isMcpConfigured(env),
               timestamp: new Date().toISOString(),
               host: detectedHost,
               endpoints: {
                 api: `https://${detectedHost}/`,
                 webhook: `https://${detectedHost}/webhook`,
+                mcp: `https://${detectedHost}/mcp`,
                 play: `https://${playHost}/play`,
                 stream: `https://${playHost}/stream`,
                 status: `https://${detectedHost}/status`,

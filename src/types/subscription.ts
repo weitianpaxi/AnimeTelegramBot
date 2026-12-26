@@ -45,6 +45,8 @@ export interface AnimeSubscription {
   consecutiveFailures?: number;
   lastError?: string;
   lastErrorAt?: string;
+  agentNote?: string;
+  tags?: string[];
 }
 
 export interface SubscriptionStore {

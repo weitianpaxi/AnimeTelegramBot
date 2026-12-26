@@ -22,9 +22,10 @@ TG_ADMIN_ID = "YOUR_TELEGRAM_USER_ID"
 
 # ==============================================================================
 # Worker Secrets（切勿写入此文件！请通过 `npx wrangler secret put <NAME>` 配置）
-# - TG_BOT_TOKEN      （必填）：Telegram Bot Token（同时用作 /setwebhook 与 /webhookinfo 管理接口鉴权）
+# - MCP_AUTH_TOKEN    （启用 /mcp 时必填）：Remote MCP 端点独立鉴权令牌（Fail-Closed：未配置或为占位符返回 503；仅接受 Header 认证且与 TG_BOT_TOKEN 隔离）
+# - STREAM_SECRET     （推荐，纯 Agent 模式强烈建议配置）：/play、/stream、/ts 的 HMAC-SHA256 独立签名密钥（未配置时回退使用 TG_BOT_TOKEN）
+# - TG_BOT_TOKEN      （Telegram 模式必填，纯 Agent 模式可选留空）：Telegram Bot Token（同时用作 /setwebhook 与 /webhookinfo 管理接口鉴权）
 # - TG_WEBHOOK_SECRET （推荐）：Telegram Webhook Secret Token，用于严格校验 X-Telegram-Bot-Api-Secret-Token 请求头
-# - STREAM_SECRET     （推荐）：/play、/stream、/ts 的 HMAC-SHA256 独立签名密钥（未配置时回退使用 TG_BOT_TOKEN）
 # ==============================================================================
 
 [triggers]

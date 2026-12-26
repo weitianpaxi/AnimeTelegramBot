@@ -14,6 +14,7 @@ import { escapeHtml, TelegramService } from "../../services/telegram";
 import { BangumiService } from "../../services/bangumi";
 import { SubscriptionScheduler } from "../../services/scheduler";
 import { U115Client } from "../../services/u115";
+import { mergeSortedUniqueEpisodes } from "../../services/libraryRules";
 import { searchAnimeResources } from "../../services/aggregator";
 import { ReleaseClusterService } from "../../services/cluster";
 import {
@@ -77,13 +78,7 @@ export async function syncInitialEpisodes(
       scanned = [];
     }
   }
-  const merged = new Set<number>();
-  for (const ep of [...scanned, ...pushedEpisodes]) {
-    if (typeof ep === "number" && Number.isFinite(ep) && ep > 0) {
-      merged.add(ep);
-    }
-  }
-  return Array.from(merged).sort((a, b) => a - b);
+  return mergeSortedUniqueEpisodes(scanned, pushedEpisodes);
 }
 
 /**
@@ -105,15 +100,9 @@ export async function syncSubscriptionEpisodesOnAdd(
       ? existing.targetCid
       : targetCid;
   const scanned = await syncInitialEpisodes(client, resolvedCid, pushedEpisodes, episodeOffset);
-  const merged = new Set<number>();
-  for (const ep of [...(existing?.downloadedEpisodes || []), ...scanned]) {
-    if (typeof ep === "number" && Number.isFinite(ep) && ep > 0) {
-      merged.add(ep);
-    }
-  }
   return {
     existing,
-    downloadedEpisodes: Array.from(merged).sort((a, b) => a - b),
+    downloadedEpisodes: mergeSortedUniqueEpisodes(existing?.downloadedEpisodes, scanned),
   };
 }
 
@@ -1077,9 +1066,7 @@ export async function handleSubSyncOneCallback(
   const existing = Array.isArray(sub.downloadedEpisodes) ? sub.downloadedEpisodes : [];
   const existingSet = new Set(existing);
   const newlyFound = scanned.filter((ep) => Number.isFinite(ep) && ep > 0 && !existingSet.has(ep));
-  const merged = Array.from(
-    new Set([...existing, ...scanned].filter((ep) => Number.isFinite(ep) && ep > 0))
-  ).sort((a, b) => a - b);
+  const merged = mergeSortedUniqueEpisodes(existing, scanned);
 
   await subService.updateSubscriptionProgress(sub.id, { downloadedEpisodes: merged });
   await tg.answerCallbackQuery(

@@ -18,6 +18,27 @@ export function sanitizeDriveName(name: string): string {
     .replace(/[. ]+$/g, "");
 }
 
+/**
+ * Formats the 115 cloud drive season folder name without zero-padding (matches ensureAnimeDir).
+ */
+export function formatSeasonFolderName(season: number): string {
+  return `Season ${season}`;
+}
+
+/**
+ * Builds the canonical human-readable 115 anime season directory path.
+ */
+export function buildAnimeSeasonPath(
+  rootPath: string | undefined,
+  officialTitle: string,
+  season: number
+): string {
+  const safeRoot = (rootPath || "/").trim().replace(/\/+$/, "");
+  const safeTitle = sanitizeDriveName(officialTitle) || officialTitle || "Anime";
+  const seasonFolder = formatSeasonFolderName(season);
+  return safeRoot ? `${safeRoot}/${safeTitle}/${seasonFolder}` : `/${safeTitle}/${seasonFolder}`;
+}
+
 async function fetchFilesPage(
   client: U115Client,
   cid: string,
@@ -239,7 +260,7 @@ export async function ensureAnimeDir(
 ): Promise<string> {
   const safeAnimeName = sanitizeDriveName(animeName) || "Anime";
   const animeCid = await client.mkdir(rootCid, safeAnimeName);
-  const seasonCid = await client.mkdir(animeCid, `Season ${season}`);
+  const seasonCid = await client.mkdir(animeCid, formatSeasonFolderName(season));
   console.log(`[115 Dir] Target folder for "${safeAnimeName} S${season}" is CID: ${seasonCid}`);
   return seasonCid;
 }

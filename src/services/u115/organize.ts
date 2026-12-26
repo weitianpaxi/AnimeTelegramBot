@@ -349,7 +349,8 @@ export async function cleanJunkAndEmptyFolders(
 export async function scanSeasonEpisodes(
   client: U115Client,
   seasonCid: string,
-  episodeOffset: number = 0
+  episodeOffset: number = 0,
+  strict: boolean = false
 ): Promise<number[]> {
   if (!seasonCid || seasonCid === "0") {
     return [];
@@ -378,8 +379,8 @@ export async function scanSeasonEpisodes(
     }
   };
 
-  try {
-    const items = await client.listFiles(seasonCid);
+  if (strict) {
+    const items = await client.listFilesStrict(seasonCid);
     collectFromItems(items);
 
     const subDirs = items
@@ -387,15 +388,29 @@ export async function scanSeasonEpisodes(
       .slice(0, 5);
 
     for (const dir of subDirs) {
-      try {
-        const subItems = await client.listFiles(String(dir.cid));
-        collectFromItems(subItems);
-      } catch (err) {
-        console.warn(`[115 scanSeasonEpisodes] Error scanning subfolder CID ${dir.cid}:`, err);
-      }
+      const subItems = await client.listFilesStrict(String(dir.cid));
+      collectFromItems(subItems);
     }
-  } catch (err) {
-    console.warn(`[115 scanSeasonEpisodes] Error scanning CID ${seasonCid}:`, err);
+  } else {
+    try {
+      const items = await client.listFiles(seasonCid);
+      collectFromItems(items);
+
+      const subDirs = items
+        .filter((item: any) => item && item.cid && String(item.cid) !== String(seasonCid) && !item.fid)
+        .slice(0, 5);
+
+      for (const dir of subDirs) {
+        try {
+          const subItems = await client.listFiles(String(dir.cid));
+          collectFromItems(subItems);
+        } catch (err) {
+          console.warn(`[115 scanSeasonEpisodes] Error scanning subfolder CID ${dir.cid}:`, err);
+        }
+      }
+    } catch (err) {
+      console.warn(`[115 scanSeasonEpisodes] Error scanning CID ${seasonCid}:`, err);
+    }
   }
 
   return Array.from(episodes).sort((a, b) => a - b);
@@ -409,7 +424,14 @@ export async function organizeSeasonDir(
   rootCid: string = "0",
   explicitOfficialName?: string,
   episodeOffset: number = 0
-): Promise<{ moved: number; renamed: number; sampleNames: string[]; officialTitle: string; season: number }> {
+): Promise<{
+  moved: number;
+  renamed: number;
+  sampleNames: string[];
+  officialTitle: string;
+  season: number;
+  targetCid: string;
+}> {
   if (targetCid === "0") {
     throw new Error("Refusing to organize 115 root directory (CID 0)");
   }
@@ -590,6 +612,7 @@ export async function organizeSeasonDir(
     sampleNames,
     officialTitle,
     season: resolvedSeason,
+    targetCid: seasonCid,
   };
 }
 

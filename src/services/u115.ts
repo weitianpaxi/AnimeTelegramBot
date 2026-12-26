@@ -12,7 +12,7 @@ import * as offline from "./u115/offline";
 import * as organize from "./u115/organize";
 import * as stream from "./u115/stream";
 
-export { sanitizeDriveName } from "./u115/fs";
+export { buildAnimeSeasonPath, formatSeasonFolderName, sanitizeDriveName } from "./u115/fs";
 
 export class U115Client {
   private cookie: string;
@@ -165,8 +165,12 @@ export class U115Client {
     return organize.cleanJunkAndEmptyFolders(this, targetCid);
   }
 
-  async scanSeasonEpisodes(seasonCid: string, episodeOffset: number = 0): Promise<number[]> {
-    return organize.scanSeasonEpisodes(this, seasonCid, episodeOffset);
+  async scanSeasonEpisodes(
+    seasonCid: string,
+    episodeOffset: number = 0,
+    strict: boolean = false
+  ): Promise<number[]> {
+    return organize.scanSeasonEpisodes(this, seasonCid, episodeOffset, strict);
   }
 
   async organizeSeasonDir(
@@ -176,7 +180,14 @@ export class U115Client {
     rootCid: string = "0",
     explicitOfficialName?: string,
     episodeOffset: number = 0
-  ): Promise<{ moved: number; renamed: number; sampleNames: string[]; officialTitle: string; season: number }> {
+  ): Promise<{
+    moved: number;
+    renamed: number;
+    sampleNames: string[];
+    officialTitle: string;
+    season: number;
+    targetCid?: string;
+  }> {
     return organize.organizeSeasonDir(
       this,
       animeName,
